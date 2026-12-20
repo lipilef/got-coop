@@ -1,0 +1,214 @@
+{
+  "directory": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Ghost of Tsushima DIRECTOR'S CUT\\cache_pc\\psarc",
+  "archives": [
+    {
+      "file": "gapack_misc_a.psarc",
+      "format": "DSAR (Nixxes DirectStorage)",
+      "size_bytes": 4122405,
+      "uncompressed_size": 8119712,
+      "version": "3.1",
+      "compression": "lz4/directstorage",
+      "data_offset": 1184,
+      "block_count": 36,
+      "keyword_hits": []
+    },
+    {
+      "file": "gapack_misc_b.psarc",
+      "format": "DSAR (Nixxes DirectStorage)",
+      "size_bytes": 1309440,
+      "uncompressed_size": 2573892,
+      "version": "3.1",
+      "compression": "lz4/directstorage",
+      "data_offset": 448,
+      "block_count": 13,
+      "keyword_hits": []
+    },
+    {
+      "file": "gapack_misc_c.psarc",
+      "format": "DSAR (Nixxes DirectStorage)",
+      "size_bytes": 1428634835,
+      "uncompressed_size": 1804603304,
+      "version": "3.1",
+      "compression": "lz4/directstorage",
+      "data_offset": 221056,
+      "block_count": 6907,
+      "keyword_hits": []
+    },
+    {
+      "file": "gapack_misc_d.psarc",
+      "format": "DSAR (Nixxes DirectStorage)",
+      "size_bytes": 4714253,
+      "uncompressed_size": 7684924,
+      "version": "3.1",
+      "compression": "lz4/directstorage",
+      "data_offset": 1120,
+      "block_count": 34,
+      "keyword_hits": []
+    },
+    {
+      "file": "gapack_misc_e.psarc",
+      "format": "DSAR (Nixxes DirectStorage)",
+      "size_bytes": 2591495,
+      "uncompressed_size": 4606524,
+      "version": "3.1",
+      "compression": "lz4/directstorage",
+      "data_offset": 704,
+      "block_count": 21,
+      "keyword_hits": []
+    },
+    {
+      "file": "gapack_misc_f.psarc",
+      "format": "DSAR (Nixxes DirectStorage)",
+      "size_bytes": 106343887,
+      "uncompressed_size": 169823648,
+      "version": "3.1",
+      "compression": "lz4/directstorage",
+      "data_offset": 22368,
+      "block_count": 698,
+      "keyword_hits": []
+    },
+    {
+      "file": "gapack_misc_g.psarc",
+      "format": "DSAR (Nixxes DirectStorage)",
+      "size_bytes": 1514066941,
+      "uncompressed_size": 1661657136,
+      "version": "3.1",
+      "compression": "lz4/directstorage",
+      "data_offset": 238144,
+      "block_count": 7441,
+      "keyword_hits": []
+    },
+    {
+      "file": "gapack_misc_h.psarc",
+      "format": "DSAR (Nixxes DirectStorage)",
+      "size_bytes": 14622516,
+      "uncompressed_size": 31663368,
+      "version": "3.1",
+      "compression": "lz4/directstorage",
+      "data_offset": 4032,
+      "block_count": 125,
+      "keyword_hits": []
+    },
+    {
+      "file": "gapack_misc_i.psarc",
+      "format": "DSAR (Nixxes DirectStorage)",
+      "size_bytes": 385614274,
+      "uncompressed_size": 1001464320,
+      "version": "3.1",
+      "compression": "lz4/directstorage",
+      "data_offset": 135072,
+      "block_count": 4220,
+      "keyword_hits": []
+    },
+    {
+      "file": "gapack_misc_k.psarc",
+      "format": "DSAR (Nixxes DirectStorage)",
+      "size_bytes": 5807280,
+      "uncompressed_size": 11264312,
+      "version": "3.1",
+      "compression": "lz4/directstorage",
+      "data_offset": 1632,
+      "block_count": 50,
+      "keyword_hits": []
+    },
+    {
+      "file": "gapack_misc_l.psarc",
+      "format": "DSAR (Nixxes DirectStorage)",
+      "size_bytes": 1427109299,
+      "uncompressed_size": 2099232828,
+      "version": "3.1",
+      "compression": "lz4/directstorage",
+      "data_offset": 268256,
+      "block_count": 8382,
+      "keyword_hits": []
+    },
+    {
+      "file": "gapack_misc_m.psarc",
+      "format": "DSAR (Nixxes DirectStorage)",
+      "size_bytes": 3966582395,
+      "uncompressed_size": 4372942744,
+      "version": "3.1",
+      "compression": "lz4/directstorage",
+      "data_offset": 623584,
+      "block_count": 19486,
+      "keyword_hits": []
+    },
+    {
+      "file": "gapack_misc_n.psarc",
+      "format": "DSAR (Nixxes DirectStorage)",
+      "size_bytes": 2020624,
+      "uncompressed_size": 3190340,
+      "version": "3.1",
+      "compression": "lz4/directstorage",
+      "data_offset": 512,
+      "block_count": 15,
+      "keyword_hits": []
+    },
+    {
+      "file": "gapack_misc_p.psarc",
+      "format": "DSAR (Nixxes DirectStorage)",
+      "size_bytes": 1163004,
+      "uncompressed_size": 2255154,
+      "version": "3.1",
+      "compression": "lz4/directstorage",
+      "data_offset": 1120,
+      "block_count": 34,
+      "keyword_hits": []
+    },
+    {
+      "file": "gapack_misc_r.psarc",
+      "format": "DSAR (Nixxes DirectStorage)",
+      "size_bytes": 555941507,
+      "uncompressed_size": 1322213244,
+      "version": "3.1",
+      "compression": "lz4/directstorage",
+      "data_offset": 178560,
+      "block_count": 5579,
+      "keyword_hits": []
+    },
+    {
+      "file": "gapack_misc_s.psarc",
+      "format": "DSAR (Nixxes DirectStorage)",
+      "size_bytes": 156778598,
+      "uncompressed_size": 203130176,
+      "version": "3.1",
+      "compression": "lz4/directstorage",
+      "data_offset": 27296,
+      "block_count": 852,
+      "keyword_hits": []
+    },
+    {
+      "file": "gapack_misc_t.psarc",
+      "format": "DSAR (Nixxes DirectStorage)",
+      "size_bytes": 1965603632,
+      "uncompressed_size": 5602960832,
+      "version": "3.1",
+      "compression": "lz4/directstorage",
+      "data_offset": 768832,
+      "block_count": 24025,
+      "keyword_hits": []
+    },
+    {
+      "file": "gapack_misc_w.psarc",
+      "format": "DSAR (Nixxes DirectStorage)",
+      "size_bytes": 82408236,
+      "uncompressed_size": 130269724,
+      "version": "3.1",
+      "compression": "lz4/directstorage",
+      "data_offset": 17280,
+      "block_count": 539,
+      "keyword_hits": []
+    },
+    {
+      "file": "gapack_misc_y.psarc",
+      "format": "DSAR (Nixxes DirectStorage)",
+      "size_bytes": 3241592,
+      "uncompressed_size": 6624832,
+      "version": "3.1",
+      "compression": "lz4/directstorage",
+      "data_offset": 992,
+      "block_count": 30,
+      "keyword_hits": []
+    }
+  ]
+}

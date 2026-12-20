@@ -1,0 +1,50 @@
+#pragma once
+
+#include "../common/config.h"
+#include "../common/ipc.h"
+#include "../net/hybrid_transport.h"
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+#include <atomic>
+#include <mutex>
+#include <string>
+#include <thread>
+
+namespace gotcoop {
+
+class SessionManager {
+public:
+    SessionManager() = default;
+    ~SessionManager();
+
+    void Start(HMODULE game_module, const std::wstring& ini_path, const CoopConfig& cfg);
+    void Stop();
+
+    void HandleIpcCommand(const std::string& line);
+    void SendPsnSignal(const std::string& json_signal);
+
+private:
+    void ServiceLoop();
+    void ApplyAutoStart();
+    void HandleIncomingPacket(const PacketHeader& hdr, const uint8_t* payload);
+    void SendGameplayRules();
+    void PushStatusToIpc();
+
+    HMODULE game_module_ = nullptr;
+    std::wstring ini_path_;
+    CoopConfig cfg_;
+    HybridTransport transport_;
+    IpcClient ipc_;
+
+    std::atomic<bool> running_{false};
+    std::atomic<bool> rules_synced_{false};
+    std::thread worker_;
+    std::mutex cmd_mutex_;
+    uint64_t last_status_ms_ = 0;
+};
+
+} // namespace gotcoop

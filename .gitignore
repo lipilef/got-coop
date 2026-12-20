@@ -1,0 +1,29 @@
+# Build & Distribution artifacts
+build/
+dist/
+*.obj
+*.o
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.exe
+*.dll
+
+# Runtime / Logs / Saves
+*.log
+got-coop-saves/
+got_coop.local.ini
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Visual Studio / Editors
+.vs/
+*.user
+*.suo
+*.sln.docstates
+.vscode/
+.idea/

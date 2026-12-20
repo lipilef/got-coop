@@ -1,0 +1,31 @@
+; Ghost of Tsushima DIRECTOR'S CUT - Co-op Config (got-coop)
+
+[Game]
+game_exe_path=C:\Program Files (x86)\Steam\steamapps\common\Ghost of Tsushima DIRECTOR'S CUT\GhostOfTsushima.exe
+steam_app_id=2215430
+isolate_saves=1
+save_subdir=got-coop-saves
+
+[Network]
+role=host
+transport_mode=hybrid
+listen_port=27060
+host_ip=127.0.0.1
+host_port=27060
+host_steam_id=0
+steam_virtual_port=77
+player_name=Samurai
+
+[PSNEmulation]
+psn_local_bridge=1
+block_official_psn_http=1
+auto_run_re_probe=1
+
+[Gameplay]
+friendly_fire=0
+legends_revive=1
+coop_duels=1
+auto_pull_cutscenes=1
+auto_pull_fast_travel=1
+enemy_hp_scale=1.5
+mirror_story_progress=0

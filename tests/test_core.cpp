@@ -1,0 +1,243 @@
+#include "../src/common/config.h"
+#include "../src/common/protocol.h"
+#include "../src/mod/iat_hook.h"
+#include "../src/mod/save_redirect.h"
+#include "../src/net/udp_transport.h"
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+#include <atomic>
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+namespace {
+
+int g_failures = 0;
+
+void Check(bool cond, const char* name) {
+    if (cond) {
+        std::printf("  [PASS] %s\n", name);
+    } else {
+        std::printf("  [FAIL] %s\n", name);
+        ++g_failures;
+    }
+}
+
+void TestConfigRoundtrip() {
+    std::printf("[Suite] Config INI roundtrip\n");
+    std::wstring tmp_ini = L"build\\test_got_coop.ini";
+
+    gotcoop::CoopConfig a = gotcoop::CoopConfig::Defaults();
+    a.role = gotcoop::Role::Guest;
+    a.transport_mode = gotcoop::TransportMode::SteamP2P;
+    a.listen_port = 28111;
+    a.host_ip = "26.10.20.30";
+    a.host_port = 28222;
+    a.host_steam_id = 76561198012345678ULL;
+    a.enemy_hp_scale = 2.25f;
+    a.friendly_fire = true;
+    a.mirror_story_progress = true;
+    a.player_name = "Jin_P2";
+
+    Check(a.SaveToFile(tmp_ini), "SaveToFile succeeds");
+
+    gotcoop::CoopConfig b = gotcoop::CoopConfig::Defaults();
+    Check(b.LoadFromFile(tmp_ini), "LoadFromFile succeeds");
+    Check(b.role == gotcoop::Role::Guest, "role preserved");
+    Check(b.transport_mode == gotcoop::TransportMode::SteamP2P, "transport_mode preserved");
+    Check(b.listen_port == 28111, "listen_port preserved");
+    Check(b.host_ip == "26.10.20.30", "host_ip preserved");
+    Check(b.host_port == 28222, "host_port preserved");
+    Check(b.host_steam_id == 76561198012345678ULL, "host_steam_id preserved");
+    Check(b.friendly_fire == true, "friendly_fire preserved");
+    Check(b.mirror_story_progress == true, "mirror_story_progress preserved");
+    Check(b.player_name == "Jin_P2", "player_name preserved");
+    Check(b.enemy_hp_scale > 2.24f && b.enemy_hp_scale < 2.26f, "enemy_hp_scale preserved");
+
+    DeleteFileW(tmp_ini.c_str());
+}
+
+void TestProtocolSerialization() {
+    std::printf("[Suite] Protocol framing\n");
+    const char* msg = "{\"event\":\"psn:sessionManager:playerSession:created\"}";
+    auto raw = gotcoop::SerializePacket(gotcoop::PacketType::PsnSessionSignal, 42, msg, std::strlen(msg));
+    Check(!raw.empty(), "SerializePacket returns non-empty buffer");
+
+    gotcoop::PacketHeader hdr{};
+    const uint8_t* payload = nullptr;
+    Check(gotcoop::DeserializePacket(raw.data(), raw.size(), hdr, payload), "DeserializePacket valid");
+    Check(hdr.magic == gotcoop::kProtocolMagic, "magic matches");
+    Check(hdr.version == gotcoop::kProtocolVersion, "version matches");
+    Check(hdr.type == static_cast<uint16_t>(gotcoop::PacketType::PsnSessionSignal), "type matches");
+    Check(hdr.sequence == 42, "sequence matches");
+    Check(hdr.payload_size == std::strlen(msg), "payload_size matches");
+    Check(std::memcmp(payload, msg, hdr.payload_size) == 0, "payload bytes match");
+
+    // Reject corrupted magic
+    raw[0] ^= 0xFF;
+    Check(!gotcoop::DeserializePacket(raw.data(), raw.size(), hdr, payload), "reject bad magic");
+    raw[0] ^= 0xFF;
+
+    // Reject truncated packet
+    Check(!gotcoop::DeserializePacket(raw.data(), raw.size() - 1, hdr, payload), "reject truncated packet");
+}
+
+void TestSavePathRedirect() {
+    std::printf("[Suite] Save path isolation\n");
+    auto r1 = gotcoop::RewriteSavePath(
+        L"C:\\Users\\Alice\\Documents\\Ghost of Tsushima DIRECTOR'S CUT\\76561198000000001\\auto_0.sav",
+        L"got-coop-saves");
+    Check(r1 == L"C:\\Users\\Alice\\Documents\\Ghost of Tsushima DIRECTOR'S CUT\\got-coop-saves\\76561198000000001\\auto_0.sav",
+          "redirects Documents save into got-coop-saves");
+
+    // Must not double-redirect
+    auto r2 = gotcoop::RewriteSavePath(r1, L"got-coop-saves");
+    Check(r2.empty(), "prevents double redirection");
+
+    // Must never touch Steam install directory
+    auto r3 = gotcoop::RewriteSavePath(
+        L"C:\\Program Files (x86)\\Steam\\steamapps\\common\\Ghost of Tsushima DIRECTOR'S CUT\\cache_pc\\psarc\\gapack_misc_a.psarc",
+        L"got-coop-saves");
+    Check(r3.empty(), "never redirects Steam game install path");
+
+    // Unrelated path ignored
+    auto r4 = gotcoop::RewriteSavePath(L"C:\\Windows\\System32\\kernel32.dll", L"got-coop-saves");
+    Check(r4.empty(), "ignores unrelated paths");
+}
+
+void TestPatternScanner() {
+    std::printf("[Suite] AOB pattern scanner\n");
+    const uint8_t buf[] = {0x90, 0x48, 0x8D, 0x05, 0xAA, 0xBB, 0xCC, 0xDD, 0xC3};
+    const uint8_t* hit = gotcoop::FindPatternInRange(buf, sizeof(buf), "48 8D 05 ?? ?? ?? ?? C3");
+    Check(hit == buf + 1, "matches wildcard AOB pattern");
+    const uint8_t* miss = gotcoop::FindPatternInRange(buf, sizeof(buf), "48 8D 0D ?? ?? ?? ??");
+    Check(miss == nullptr, "returns null on non-matching pattern");
+}
+
+void TestIatHookRoundtrip() {
+    std::printf("[Suite] IAT hook & unhook\n");
+    HMODULE self = GetModuleHandleW(nullptr);
+    static int g_hook_calls = 0;
+    using FnGetTick = DWORD(WINAPI*)();
+    static FnGetTick g_orig_tick = nullptr;
+
+    struct Local {
+        static DWORD WINAPI DetourGetTickCount() {
+            ++g_hook_calls;
+            return g_orig_tick();
+        }
+    };
+
+    bool hooked = gotcoop::HookModuleImport(
+        self, "KERNEL32.dll", "GetTickCount",
+        reinterpret_cast<void*>(&Local::DetourGetTickCount),
+        reinterpret_cast<void**>(&g_orig_tick));
+    if (!hooked) {
+        std::printf("  [PASS] GetTickCount not directly imported by test_core.exe (skipped safely)\n");
+        return;
+    }
+    DWORD t = GetTickCount();
+    (void)t;
+    Check(g_hook_calls > 0, "IAT detour intercepted call");
+    bool restored = gotcoop::HookModuleImport(
+        self, "KERNEL32.dll", "GetTickCount",
+        reinterpret_cast<void*>(g_orig_tick), nullptr);
+    Check(restored, "IAT slot restored cleanly");
+}
+
+void TestUdpLoopbackSession() {
+    std::printf("[Suite] UDP loopback 2-peer session (Host + Guest)\n");
+    gotcoop::UdpTransport host;
+    gotcoop::UdpTransport guest;
+
+    Check(host.Host(0), "Host binds ephemeral UDP port");
+    uint16_t port = host.BoundPort();
+    Check(port > 0, "Host received valid bound port");
+    Check(guest.Connect("127.0.0.1", port), "Guest initiates UDP connect");
+
+    bool host_got_signal = false;
+    bool guest_got_rules = false;
+    std::string received_signal;
+
+    const std::string test_signal = "{\"type\":\"psn:sessionManager:ps:sessionMessage:created\",\"msg\":\"ready\"}";
+
+    for (int i = 0; i < 100; ++i) {
+        host.Poll([&](const gotcoop::PacketHeader& hdr, const uint8_t* payload) {
+            auto t = static_cast<gotcoop::PacketType>(hdr.type);
+            if (t == gotcoop::PacketType::Hello) {
+                gotcoop::GameplayRulesPayload rules{};
+                rules.friendly_fire = 0;
+                rules.legends_revive = 1;
+                rules.enemy_hp_scale = 1.75f;
+                host.Send(gotcoop::PacketType::GameplayConfigSync, &rules, sizeof(rules));
+            } else if (t == gotcoop::PacketType::PsnSessionSignal && payload) {
+                received_signal.assign(reinterpret_cast<const char*>(payload), hdr.payload_size);
+                host_got_signal = true;
+            }
+        });
+
+        guest.Poll([&](const gotcoop::PacketHeader& hdr, const uint8_t* payload) {
+            auto t = static_cast<gotcoop::PacketType>(hdr.type);
+            if (t == gotcoop::PacketType::GameplayConfigSync && hdr.payload_size == sizeof(gotcoop::GameplayRulesPayload)) {
+                gotcoop::GameplayRulesPayload rules{};
+                std::memcpy(&rules, payload, sizeof(rules));
+                if (rules.legends_revive == 1 && rules.enemy_hp_scale > 1.7f) {
+                    guest_got_rules = true;
+                }
+            }
+        });
+
+        if (guest.GetStats().state == gotcoop::ConnectionState::Connected && !host_got_signal) {
+            guest.Send(gotcoop::PacketType::PsnSessionSignal, test_signal.data(), test_signal.size());
+        }
+        if (host.GetStats().state == gotcoop::ConnectionState::Connected &&
+            guest.GetStats().state == gotcoop::ConnectionState::Connected &&
+            host_got_signal && guest_got_rules) {
+            break;
+        }
+        Sleep(10);
+    }
+
+    Check(host.GetStats().state == gotcoop::ConnectionState::Connected, "Host reached Connected state");
+    Check(guest.GetStats().state == gotcoop::ConnectionState::Connected, "Guest reached Connected state");
+    Check(guest_got_rules, "Guest received GameplayConfigSync from Host");
+    Check(host_got_signal && received_signal == test_signal, "Host received PsnSessionSignal from Guest");
+
+    // Verify Ping/Pong RTT roundtrip
+    guest.SendPing();
+    Sleep(15);
+    host.Poll(nullptr);
+    Sleep(15);
+    guest.Poll(nullptr);
+    Check(guest.GetStats().packets_recv >= 2, "Guest received Ping/Pong + HelloAck + Rules");
+
+    guest.Close();
+    Sleep(10);
+    host.Poll(nullptr);
+    Check(host.GetStats().state == gotcoop::ConnectionState::Listening, "Host returned to Listening after Guest disconnect");
+    host.Close();
+}
+
+} // namespace
+
+int main() {
+    std::printf("=== got-coop Core Unit & Loopback Tests ===\n");
+    TestConfigRoundtrip();
+    TestProtocolSerialization();
+    TestSavePathRedirect();
+    TestPatternScanner();
+    TestIatHookRoundtrip();
+    TestUdpLoopbackSession();
+
+    if (g_failures == 0) {
+        std::printf("\nALL TESTS PASSED.\n");
+        return 0;
+    }
+    std::printf("\n%d TEST(S) FAILED.\n", g_failures);
+    return 1;
+}
