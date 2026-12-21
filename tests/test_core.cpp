@@ -2,6 +2,7 @@
 #include "../src/common/protocol.h"
 #include "../src/mod/iat_hook.h"
 #include "../src/mod/save_redirect.h"
+#include "../src/mod/steam_ticket_fix.h"
 #include "../src/net/udp_transport.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -157,6 +158,32 @@ void TestIatHookRoundtrip() {
     Check(restored, "IAT slot restored cleanly");
 }
 
+void TestSteamTicketCrashPatch() {
+    std::printf("[Suite] Steam ticket duplicate-callback crash guard\n");
+    // Exact byte layout from GhostOfTsushima.exe v1053.9.1110.1020 (0x466200..0x4662AF)
+    uint8_t code[0xB0]{};
+    const uint8_t pos1[9] = {0x48, 0x85, 0xC9, 0x0F, 0x84, 0x90, 0x00, 0x00, 0x00};
+    const uint8_t pos2[85] = {
+        0x48, 0x85, 0xC9, 0x74, 0x44,
+        0x48, 0x8B, 0x01, 0x4C, 0x8D, 0x4C, 0x24, 0x30, 0x4C, 0x8D, 0x44, 0x24, 0x38, 0x48, 0x8D, 0x54, 0x24, 0x40, 0xFF, 0x50, 0x10,
+        0x48, 0x8D, 0x9F, 0x00, 0x02, 0x00, 0x00, 0x48, 0x8B, 0x4B, 0x38, 0x48, 0x85, 0xC9, 0x74, 0x14,
+        0x48, 0x8B, 0x01, 0x48, 0x3B, 0xCB, 0x0F, 0x95, 0xC2, 0xFF, 0x50, 0x20, 0x48, 0xC7, 0x43, 0x38, 0x00, 0x00, 0x00, 0x00,
+        0x48, 0x8B, 0x5C, 0x24, 0x48, 0x48, 0x83, 0xC4, 0x20, 0x5F, 0xC3,
+        0xE8, 0xFA, 0x3B, 0x8B, 0x00, 0xCC, 0xE8, 0xF4, 0x3B, 0x8B, 0x00, 0xCC
+    };
+    std::memcpy(code + 0x0C, pos1, sizeof(pos1));
+    std::memcpy(code + 0x56, pos2, sizeof(pos2));
+
+    size_t p1 = 0, p2 = 0;
+    Check(gotcoop::PatchSteamTicketCrashBuffer(code, sizeof(code), &p1, &p2), "patches valid Steam ticket callback bytes");
+    Check(p1 == 0x0C && p2 == 0x56, "located exact pos1/pos2 offsets");
+    int32_t rel32 = 0;
+    std::memcpy(&rel32, code + p1 + 5, sizeof(rel32));
+    Check(p1 + 9 + rel32 == 0x94, "pos1 now jumps cleanly to epilogue (0x94)");
+    Check(p2 + 5 + code[p2 + 4] == 0x94, "pos2 now jumps cleanly to epilogue (0x94)");
+    Check(!gotcoop::PatchSteamTicketCrashBuffer(code, sizeof(code), nullptr, nullptr), "refuses to double-patch already-patched bytes");
+}
+
 void TestUdpLoopbackSession() {
     std::printf("[Suite] UDP loopback 2-peer session (Host + Guest)\n");
     gotcoop::UdpTransport host;
@@ -239,6 +266,7 @@ int main() {
     TestSavePathRedirect();
     TestPatternScanner();
     TestIatHookRoundtrip();
+    TestSteamTicketCrashPatch();
     TestUdpLoopbackSession();
 
     if (g_failures == 0) {

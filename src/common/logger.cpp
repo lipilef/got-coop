@@ -46,10 +46,10 @@ void Logger::SetLogFile(const std::wstring& path) {
     }
     HANDLE h = CreateFileW(
         path.c_str(),
-        FILE_APPEND_DATA,
+        GENERIC_WRITE,
         FILE_SHARE_READ | FILE_SHARE_WRITE,
         nullptr,
-        OPEN_ALWAYS,
+        CREATE_ALWAYS,
         FILE_ATTRIBUTE_NORMAL,
         nullptr);
     if (h != INVALID_HANDLE_VALUE) {

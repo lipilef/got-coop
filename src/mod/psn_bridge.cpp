@@ -6,6 +6,7 @@
 #include <winhttp.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <cwctype>
 #include <mutex>
@@ -72,6 +73,74 @@ FnWinHttpReceiveResponse g_orig_WinHttpReceiveResponse = nullptr;
 FnWinHttpQueryHeaders g_orig_WinHttpQueryHeaders = nullptr;
 FnWinHttpReadData g_orig_WinHttpReadData = nullptr;
 FnWinHttpCloseHandle g_orig_WinHttpCloseHandle = nullptr;
+
+std::atomic<int> g_mapped_exports{0};
+std::atomic<int> g_unmapped_exports{0};
+std::unordered_map<std::string, int> g_telemetry_counts;
+
+// Silent default return (0 / SCE_OK) for unmapped & per-frame polling PsPcSdk exports.
+int32_t __cdecl StubPsPcSilentOk() {
+    return 0;
+}
+
+void LogTelemetryCall(const char* name) {
+    int count = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_psn_mutex);
+        count = ++g_telemetry_counts[name];
+    }
+    if (count <= 15) {
+        GOT_LOG_INFO("psn-sdk", "%s() [call #%d] -> 0", name, count);
+    }
+}
+
+// Identity stubs (distinct account IDs for Host vs Guest on same PC!)
+int32_t __cdecl StubNpGetState(int32_t /*user_id*/, int32_t* out_state) {
+    if (out_state) *out_state = 2; // SignedIn
+    return 0;
+}
+
+int32_t __cdecl StubNpGetAccountIdA(int32_t /*user_id*/, uint64_t* out_id) {
+    if (out_id) {
+        *out_id = g_cfg.is_host ? 0x1000000000000001ULL : 0x1000000000000002ULL;
+    }
+    return 0;
+}
+
+int32_t __cdecl StubNpGetOnlineId(int32_t /*user_id*/, char* out_buf) {
+    if (out_buf) {
+        std::memset(out_buf, 0, 20);
+        std::string name;
+        {
+            std::lock_guard<std::mutex> lock(g_psn_mutex);
+            name = g_cfg.local_player_name;
+        }
+        if (name.empty()) name = g_cfg.is_host ? "HostP1" : "GuestP2";
+        size_t n = name.size() < 16 ? name.size() : 16;
+        std::memcpy(out_buf, name.data(), n);
+    }
+    return 0;
+}
+
+int32_t __cdecl StubNpGetAccountCountryA(int32_t /*user_id*/, char* out_country) {
+    if (out_country) {
+        out_country[0] = 'u';
+        out_country[1] = 's';
+        out_country[2] = '\0';
+    }
+    return 0;
+}
+
+// Rate-limited Milestone 2 telemetry stubs for Legends WebAPI / Signaling / RUDP
+int32_t __cdecl StubWebApi2CreateRequest() { LogTelemetryCall("sceNpWebApi2CreateRequest"); return 0; }
+int32_t __cdecl StubWebApi2SendRequest() { LogTelemetryCall("sceNpWebApi2SendRequest"); return 0; }
+int32_t __cdecl StubSigInit() { LogTelemetryCall("sceNpSessionSignalingCrossplayInitialize"); return 0; }
+int32_t __cdecl StubSigActivateSession() { LogTelemetryCall("sceNpSessionSignalingCrossplayActivateSession"); return 0; }
+int32_t __cdecl StubSigEstablishConn() { LogTelemetryCall("sceNpSessionSignalingCrossplayEstablishConnection"); return 0; }
+int32_t __cdecl StubRudpInit() { LogTelemetryCall("sceRudpInit"); return 0; }
+int32_t __cdecl StubRudpCreateContext() { LogTelemetryCall("sceRudpCreateContext"); return 0; }
+int32_t __cdecl StubRudpBind() { LogTelemetryCall("sceRudpBind"); return 0; }
+int32_t __cdecl StubRudpInitiate() { LogTelemetryCall("sceRudpInitiate"); return 0; }
 
 // Local stubs for PsPcSdk.dll exports
 int32_t __cdecl StubPsPcIsSupportedPlatform() {
@@ -205,26 +274,52 @@ HMODULE WINAPI HookLoadLibraryExW(LPCWSTR name, HANDLE file, DWORD flags) {
 FARPROC WINAPI HookGetProcAddress(HMODULE mod, LPCSTR proc_name) {
     const uintptr_t tag = reinterpret_cast<uintptr_t>(mod);
     if (g_cfg.enabled && tag == kFakePsPcModuleTag && proc_name && !IS_INTRESOURCE(proc_name)) {
-        if (std::strcmp(proc_name, "scePsPcIsSupportedPlatform") == 0) {
-            return reinterpret_cast<FARPROC>(&StubPsPcIsSupportedPlatform);
+        FARPROC mapped = nullptr;
+        // Core PsPcSdk lifecycle
+        if (std::strcmp(proc_name, "scePsPcIsSupportedPlatform") == 0) mapped = reinterpret_cast<FARPROC>(&StubPsPcIsSupportedPlatform);
+        else if (std::strcmp(proc_name, "scePsPcInitialize") == 0) mapped = reinterpret_cast<FARPROC>(&StubPsPcInitialize);
+        else if (std::strcmp(proc_name, "scePsPcInitializeInternal") == 0) mapped = reinterpret_cast<FARPROC>(&StubPsPcInitializeInternal);
+        else if (std::strcmp(proc_name, "scePsPcTerminate") == 0) mapped = reinterpret_cast<FARPROC>(&StubPsPcTerminate);
+        else if (std::strcmp(proc_name, "scePsPcSetDeviceDataCollectionSetting") == 0) mapped = reinterpret_cast<FARPROC>(&StubPsPcSetDeviceDataCollectionSetting);
+        else if (std::strcmp(proc_name, "scePsPcHookApiCall") == 0) mapped = reinterpret_cast<FARPROC>(&StubPsPcHookApiCall);
+        // Identity stubs
+        else if (std::strcmp(proc_name, "sceNpGetState") == 0) mapped = reinterpret_cast<FARPROC>(&StubNpGetState);
+        else if (std::strcmp(proc_name, "sceNpGetAccountIdA") == 0) mapped = reinterpret_cast<FARPROC>(&StubNpGetAccountIdA);
+        else if (std::strcmp(proc_name, "sceNpGetOnlineId") == 0) mapped = reinterpret_cast<FARPROC>(&StubNpGetOnlineId);
+        else if (std::strcmp(proc_name, "sceNpGetAccountCountryA") == 0) mapped = reinterpret_cast<FARPROC>(&StubNpGetAccountCountryA);
+        // Silent per-frame pollers / dialog status checks
+        else if (std::strcmp(proc_name, "sceCommonDialogIsUsed") == 0 ||
+                 std::strcmp(proc_name, "sceMsgDialogGetStatus") == 0 ||
+                 std::strcmp(proc_name, "sceSigninDialogGetStatus") == 0 ||
+                 std::strcmp(proc_name, "sceNpCommerceDialogGetStatus") == 0 ||
+                 std::strcmp(proc_name, "sceNpCheckCallback") == 0 ||
+                 std::strcmp(proc_name, "sceVoiceChatProcessEvent") == 0 ||
+                 std::strcmp(proc_name, "sceRudpProcessEvents") == 0 ||
+                 std::strcmp(proc_name, "sceSystemServiceReceiveEvent") == 0) {
+            mapped = reinterpret_cast<FARPROC>(&StubPsPcSilentOk);
         }
-        if (std::strcmp(proc_name, "scePsPcInitialize") == 0) {
-            return reinterpret_cast<FARPROC>(&StubPsPcInitialize);
+        // Rate-limited Milestone 2 Legends telemetry
+        else if (std::strcmp(proc_name, "sceNpWebApi2CreateRequest") == 0) mapped = reinterpret_cast<FARPROC>(&StubWebApi2CreateRequest);
+        else if (std::strcmp(proc_name, "sceNpWebApi2SendRequest") == 0) mapped = reinterpret_cast<FARPROC>(&StubWebApi2SendRequest);
+        else if (std::strcmp(proc_name, "sceNpSessionSignalingCrossplayInitialize") == 0) mapped = reinterpret_cast<FARPROC>(&StubSigInit);
+        else if (std::strcmp(proc_name, "sceNpSessionSignalingCrossplayActivateSession") == 0) mapped = reinterpret_cast<FARPROC>(&StubSigActivateSession);
+        else if (std::strcmp(proc_name, "sceNpSessionSignalingCrossplayEstablishConnection") == 0) mapped = reinterpret_cast<FARPROC>(&StubSigEstablishConn);
+        else if (std::strcmp(proc_name, "sceRudpInit") == 0) mapped = reinterpret_cast<FARPROC>(&StubRudpInit);
+        else if (std::strcmp(proc_name, "sceRudpCreateContext") == 0) mapped = reinterpret_cast<FARPROC>(&StubRudpCreateContext);
+        else if (std::strcmp(proc_name, "sceRudpBind") == 0) mapped = reinterpret_cast<FARPROC>(&StubRudpBind);
+        else if (std::strcmp(proc_name, "sceRudpInitiate") == 0) mapped = reinterpret_cast<FARPROC>(&StubRudpInitiate);
+
+        if (mapped) {
+            g_mapped_exports.fetch_add(1);
+            return mapped;
         }
-        if (std::strcmp(proc_name, "scePsPcInitializeInternal") == 0) {
-            return reinterpret_cast<FARPROC>(&StubPsPcInitializeInternal);
+        int u = g_unmapped_exports.fetch_add(1) + 1;
+        GOT_LOG_DEBUG("psn", "Unmapped PsPcSdk export: %s -> silent stub(0)", proc_name);
+        if (u == 1 || u == 50 || u == 150 || u == 210) {
+            GOT_LOG_INFO("psn", "PsPcSdk export resolution progress: mapped=%d unmapped_silent=%d",
+                         g_mapped_exports.load(), u);
         }
-        if (std::strcmp(proc_name, "scePsPcTerminate") == 0) {
-            return reinterpret_cast<FARPROC>(&StubPsPcTerminate);
-        }
-        if (std::strcmp(proc_name, "scePsPcSetDeviceDataCollectionSetting") == 0) {
-            return reinterpret_cast<FARPROC>(&StubPsPcSetDeviceDataCollectionSetting);
-        }
-        if (std::strcmp(proc_name, "scePsPcHookApiCall") == 0) {
-            return reinterpret_cast<FARPROC>(&StubPsPcHookApiCall);
-        }
-        GOT_LOG_WARN("psn", "Unmapped PsPcSdk export requested: %s (returning stub=0)", proc_name);
-        return reinterpret_cast<FARPROC>(&StubPsPcTerminate);
+        return reinterpret_cast<FARPROC>(&StubPsPcSilentOk);
     }
     return g_orig_GetProcAddress(mod, proc_name);
 }

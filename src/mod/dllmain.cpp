@@ -7,6 +7,7 @@
 #include "psn_bridge.h"
 #include "save_redirect.h"
 #include "session_manager.h"
+#include "steam_ticket_fix.h"
 #include "../common/config.h"
 #include "../common/logger.h"
 
@@ -82,6 +83,8 @@ void RunSafeBootstrap() {
     psn_cfg.local_player_name = cfg.player_name;
     psn_cfg.is_host = (cfg.role == gotcoop::Role::Host);
     gotcoop::InstallPsnBridgeHooks(game_mod, psn_cfg);
+
+    gotcoop::InstallSteamTicketCrashFix(game_mod);
 
     g_session.Start(game_mod, ini_path, ipc_pipe, cfg);
 }
