@@ -6,17 +6,20 @@
 #include <winhttp.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstring>
 #include <cwctype>
 #include <mutex>
 #include <unordered_map>
+#include <utility>
 
 namespace gotcoop {
 
 namespace {
 
 constexpr uintptr_t kFakePsPcModuleTag = 0x00000000C009B5FCULL;
+constexpr size_t kMaxPsPcSlots = 256;
 
 PsnBridgeConfig g_cfg{};
 PsnSignalSendFn g_signal_sender;
@@ -25,6 +28,26 @@ bool g_installed = false;
 std::string g_peer_name;
 std::string g_virtual_session_id = "gotcoop-local-session-0001";
 std::unordered_map<std::string, std::string> g_last_signals;
+
+// PSPC SDK state machine
+std::atomic<int32_t> g_signin_status{0}; // 0=NONE, 1=INITIALIZED, 2=RUNNING, 3=FINISHED
+std::atomic<int64_t> g_next_handle{1};
+std::atomic<int64_t> g_next_web_req_id{1};
+
+using FnNpStateCallbackA = void(__cdecl*)(int32_t user_id, int32_t state, void* userdata);
+std::atomic<uintptr_t> g_state_cb_addr{0};
+std::atomic<uintptr_t> g_state_cb_userdata{0};
+std::atomic<bool> g_state_cb_fired{false};
+
+struct VirtualWebApiRequest {
+    std::string api_group;
+    std::string path;
+    int32_t method = 0;
+    std::string response_body;
+    size_t read_offset = 0;
+};
+
+std::unordered_map<int64_t, VirtualWebApiRequest> g_web_reqs;
 
 struct VirtualConnection {
     std::string host;
@@ -74,103 +97,12 @@ FnWinHttpQueryHeaders g_orig_WinHttpQueryHeaders = nullptr;
 FnWinHttpReadData g_orig_WinHttpReadData = nullptr;
 FnWinHttpCloseHandle g_orig_WinHttpCloseHandle = nullptr;
 
-std::atomic<int> g_mapped_exports{0};
-std::atomic<int> g_unmapped_exports{0};
-std::unordered_map<std::string, int> g_telemetry_counts;
-
-// Silent default return (0 / SCE_OK) for unmapped & per-frame polling PsPcSdk exports.
-int32_t __cdecl StubPsPcSilentOk() {
-    return 0;
+int32_t LocalUserId() {
+    return g_cfg.is_host ? 0x10000001 : 0x10000002;
 }
 
-void LogTelemetryCall(const char* name) {
-    int count = 0;
-    {
-        std::lock_guard<std::mutex> lock(g_psn_mutex);
-        count = ++g_telemetry_counts[name];
-    }
-    if (count <= 15) {
-        GOT_LOG_INFO("psn-sdk", "%s() [call #%d] -> 0", name, count);
-    }
-}
-
-// Identity stubs (distinct account IDs for Host vs Guest on same PC!)
-int32_t __cdecl StubNpGetState(int32_t /*user_id*/, int32_t* out_state) {
-    if (out_state) *out_state = 2; // SignedIn
-    return 0;
-}
-
-int32_t __cdecl StubNpGetAccountIdA(int32_t /*user_id*/, uint64_t* out_id) {
-    if (out_id) {
-        *out_id = g_cfg.is_host ? 0x1000000000000001ULL : 0x1000000000000002ULL;
-    }
-    return 0;
-}
-
-int32_t __cdecl StubNpGetOnlineId(int32_t /*user_id*/, char* out_buf) {
-    if (out_buf) {
-        std::memset(out_buf, 0, 20);
-        std::string name;
-        {
-            std::lock_guard<std::mutex> lock(g_psn_mutex);
-            name = g_cfg.local_player_name;
-        }
-        if (name.empty()) name = g_cfg.is_host ? "HostP1" : "GuestP2";
-        size_t n = name.size() < 16 ? name.size() : 16;
-        std::memcpy(out_buf, name.data(), n);
-    }
-    return 0;
-}
-
-int32_t __cdecl StubNpGetAccountCountryA(int32_t /*user_id*/, char* out_country) {
-    if (out_country) {
-        out_country[0] = 'u';
-        out_country[1] = 's';
-        out_country[2] = '\0';
-    }
-    return 0;
-}
-
-// Rate-limited Milestone 2 telemetry stubs for Legends WebAPI / Signaling / RUDP
-int32_t __cdecl StubWebApi2CreateRequest() { LogTelemetryCall("sceNpWebApi2CreateRequest"); return 0; }
-int32_t __cdecl StubWebApi2SendRequest() { LogTelemetryCall("sceNpWebApi2SendRequest"); return 0; }
-int32_t __cdecl StubSigInit() { LogTelemetryCall("sceNpSessionSignalingCrossplayInitialize"); return 0; }
-int32_t __cdecl StubSigActivateSession() { LogTelemetryCall("sceNpSessionSignalingCrossplayActivateSession"); return 0; }
-int32_t __cdecl StubSigEstablishConn() { LogTelemetryCall("sceNpSessionSignalingCrossplayEstablishConnection"); return 0; }
-int32_t __cdecl StubRudpInit() { LogTelemetryCall("sceRudpInit"); return 0; }
-int32_t __cdecl StubRudpCreateContext() { LogTelemetryCall("sceRudpCreateContext"); return 0; }
-int32_t __cdecl StubRudpBind() { LogTelemetryCall("sceRudpBind"); return 0; }
-int32_t __cdecl StubRudpInitiate() { LogTelemetryCall("sceRudpInitiate"); return 0; }
-
-// Local stubs for PsPcSdk.dll exports
-int32_t __cdecl StubPsPcIsSupportedPlatform() {
-    GOT_LOG_INFO("psn", "[stub] scePsPcIsSupportedPlatform() -> 1 (supported)");
-    return 1;
-}
-
-int32_t __cdecl StubPsPcInitialize(void* /*params*/) {
-    GOT_LOG_INFO("psn", "[stub] scePsPcInitialize() -> 0 (SCE_OK, PSN-less local mode)");
-    return 0;
-}
-
-int32_t __cdecl StubPsPcInitializeInternal(void* /*a*/, void* /*b*/) {
-    GOT_LOG_INFO("psn", "[stub] scePsPcInitializeInternal() -> 0 (SCE_OK)");
-    return 0;
-}
-
-int32_t __cdecl StubPsPcTerminate() {
-    GOT_LOG_INFO("psn", "[stub] scePsPcTerminate() -> 0");
-    return 0;
-}
-
-int32_t __cdecl StubPsPcSetDeviceDataCollectionSetting(int32_t setting) {
-    GOT_LOG_INFO("psn", "[stub] scePsPcSetDeviceDataCollectionSetting(%d) -> 0", setting);
-    return 0;
-}
-
-int32_t __cdecl StubPsPcHookApiCall(void* /*a*/, void* /*b*/, void* /*c*/) {
-    GOT_LOG_DEBUG("psn", "[stub] scePsPcHookApiCall() -> 0");
-    return 0;
+uint64_t LocalAccountId() {
+    return g_cfg.is_host ? 0x1000000000000001ULL : 0x1000000000000002ULL;
 }
 
 std::string ToLowerA(std::string s) {
@@ -179,6 +111,555 @@ std::string ToLowerA(std::string s) {
     });
     return s;
 }
+
+bool IsReadablePtr(uint64_t addr, size_t min_bytes = 1) {
+    if (addr < 0x10000ULL || addr >= 0x00007FFFFFFFFFFFULL) return false;
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (VirtualQuery(reinterpret_cast<LPCVOID>(addr), &mbi, sizeof(mbi)) == 0) return false;
+    if (mbi.State != MEM_COMMIT) return false;
+    if (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) return false;
+    size_t avail = static_cast<size_t>(
+        (reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize) - addr);
+    return avail >= min_bytes;
+}
+
+bool IsWritablePtr(uint64_t addr, size_t min_bytes = 4) {
+    if (addr < 0x10000ULL || addr >= 0x00007FFFFFFFFFFFULL) return false;
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (VirtualQuery(reinterpret_cast<LPCVOID>(addr), &mbi, sizeof(mbi)) == 0) return false;
+    if (mbi.State != MEM_COMMIT) return false;
+    if (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) return false;
+    DWORD base_prot = mbi.Protect & 0xFFu;
+    bool writable = (base_prot == PAGE_READWRITE ||
+                     base_prot == PAGE_WRITECOPY ||
+                     base_prot == PAGE_EXECUTE_READWRITE ||
+                     base_prot == PAGE_EXECUTE_WRITECOPY);
+    if (!writable) return false;
+    size_t avail = static_cast<size_t>(
+        (reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize) - addr);
+    return avail >= min_bytes;
+}
+
+bool IsExecutablePtr(uint64_t addr) {
+    if (addr < 0x10000ULL || addr >= 0x00007FFFFFFFFFFFULL) return false;
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (VirtualQuery(reinterpret_cast<LPCVOID>(addr), &mbi, sizeof(mbi)) == 0) return false;
+    if (mbi.State != MEM_COMMIT) return false;
+    DWORD base_prot = mbi.Protect & 0xFFu;
+    return (base_prot == PAGE_EXECUTE ||
+            base_prot == PAGE_EXECUTE_READ ||
+            base_prot == PAGE_EXECUTE_READWRITE ||
+            base_prot == PAGE_EXECUTE_WRITECOPY);
+}
+
+std::string SafeReadCStr(const char* ptr, size_t max_len = 256) {
+    uint64_t addr = reinterpret_cast<uint64_t>(ptr);
+    if (!IsReadablePtr(addr, 1)) return "<null>";
+    std::string out;
+    out.reserve(64);
+    for (size_t i = 0; i < max_len; ++i) {
+        if (!IsReadablePtr(addr + i, 1)) break;
+        char c = ptr[i];
+        if (c == '\0') break;
+        out.push_back((c >= 32 && c <= 126) ? c : '?');
+    }
+    return out;
+}
+
+std::string BuildSyntheticPsnJson(const std::string& path) {
+    std::string l = ToLowerA(path);
+    std::string local_name;
+    std::string peer_name;
+    {
+        std::lock_guard<std::mutex> lock(g_psn_mutex);
+        local_name = g_cfg.local_player_name;
+        peer_name = g_peer_name;
+    }
+    if (l.find("playersessions") != std::string::npos || l.find("sessionmanager") != std::string::npos) {
+        std::string members = std::string("[{\"onlineId\":\"") + local_name +
+                              "\",\"accountId\":\"" + std::to_string(LocalAccountId()) +
+                              "\",\"platform\":\"PC\"}";
+        if (!peer_name.empty()) {
+            uint64_t peer_id = g_cfg.is_host ? 0x1000000000000002ULL : 0x1000000000000001ULL;
+            members += ",{\"onlineId\":\"" + peer_name +
+                       "\",\"accountId\":\"" + std::to_string(peer_id) +
+                       "\",\"platform\":\"PC\"}";
+        }
+        members += "]";
+        return "{\"sessionId\":\"" + g_virtual_session_id +
+               "\",\"nonPsnLeader\":{\"onlineId\":\"" + local_name +
+               "\"},\"players\":" + members + ",\"maxPlayers\":2,\"gotCoopEmulated\":true}";
+    }
+    if (l.find("entitlement") != std::string::npos) {
+        return "{\"entitlements\":[],\"gotCoopEmulated\":true}";
+    }
+    if (l.find("userprofile") != std::string::npos || l.find("profiles") != std::string::npos) {
+        return "{\"onlineId\":\"" + local_name +
+               "\",\"accountId\":\"" + std::to_string(LocalAccountId()) +
+               "\",\"gotCoopEmulated\":true}";
+    }
+    if (l.find("blocks") != std::string::npos) {
+        return "{\"blocks\":[],\"totalItemCount\":0}";
+    }
+    return "{\"status\":\"ok\",\"gotCoopEmulated\":true}";
+}
+
+// ============================================================================
+// Dedicated multi-arg handlers for WebApi2 functions taking > 4 arguments
+// ============================================================================
+
+int32_t __cdecl DirectWebApi2CreateRequest(
+    int32_t user_ctx_id,
+    const char* api_group,
+    const char* path,
+    int32_t method,
+    const void* /*content_param*/,
+    int64_t* out_req_id) {
+    std::string grp = SafeReadCStr(api_group, 128);
+    std::string pth = SafeReadCStr(path, 256);
+    int64_t req_id = g_next_web_req_id.fetch_add(1);
+    {
+        std::lock_guard<std::mutex> lock(g_psn_mutex);
+        g_web_reqs[req_id] = VirtualWebApiRequest{grp, pth, method, "", 0};
+    }
+    if (IsWritablePtr(reinterpret_cast<uint64_t>(out_req_id), sizeof(int64_t))) {
+        *out_req_id = req_id;
+    }
+    GOT_LOG_INFO("psn-web", "CreateRequest(userCtx=%d, grp='%s', path='%s', method=%d) -> reqId=%lld",
+                 user_ctx_id, grp.c_str(), pth.c_str(), method, static_cast<long long>(req_id));
+    return 0;
+}
+
+int32_t __cdecl DirectWebApi2SendRequest(
+    int64_t req_id,
+    const void* data,
+    size_t data_size,
+    void* resp_info) {
+    std::string pth;
+    std::string body_resp;
+    PsnSignalSendFn sender_copy;
+    std::string signal_json;
+
+    {
+        std::lock_guard<std::mutex> lock(g_psn_mutex);
+        auto it = g_web_reqs.find(req_id);
+        if (it != g_web_reqs.end()) {
+            pth = it->second.path;
+            it->second.response_body = BuildSyntheticPsnJson(pth);
+            it->second.read_offset = 0;
+            body_resp = it->second.response_body;
+            signal_json = "{\"type\":\"webapi2\",\"grp\":\"" + it->second.api_group +
+                          "\",\"path\":\"" + pth + "\",\"method\":" +
+                          std::to_string(it->second.method) + ",\"len\":" +
+                          std::to_string(data_size) + "}";
+            sender_copy = g_signal_sender;
+        }
+    }
+
+    if (IsWritablePtr(reinterpret_cast<uint64_t>(resp_info), sizeof(int32_t))) {
+        // SceNpWebApi2ResponseInformationOption starts with httpStatus at offset 0
+        *static_cast<int32_t*>(resp_info) = 200;
+    }
+
+    std::string preview = (data && data_size > 0)
+                              ? SafeReadCStr(static_cast<const char*>(data), data_size < 160 ? data_size : 160)
+                              : "";
+    GOT_LOG_INFO("psn-web", "SendRequest(reqId=%lld, path='%s', size=%zu, body='%s') -> 200 (%zu bytes)",
+                 static_cast<long long>(req_id), pth.c_str(), data_size, preview.c_str(), body_resp.size());
+
+    if (sender_copy && !signal_json.empty()) {
+        sender_copy(signal_json);
+    }
+    return 0;
+}
+
+int32_t __cdecl DirectWebApi2ReadData(
+    int64_t req_id,
+    void* buf,
+    size_t size) {
+    std::lock_guard<std::mutex> lock(g_psn_mutex);
+    auto it = g_web_reqs.find(req_id);
+    if (it == g_web_reqs.end()) {
+        return 0;
+    }
+    size_t avail = (it->second.read_offset < it->second.response_body.size())
+                       ? (it->second.response_body.size() - it->second.read_offset)
+                       : 0;
+    size_t n = avail < size ? avail : size;
+    if (n > 0 && IsWritablePtr(reinterpret_cast<uint64_t>(buf), n)) {
+        std::memcpy(buf, it->second.response_body.data() + it->second.read_offset, n);
+        it->second.read_offset += n;
+    }
+    return static_cast<int32_t>(n);
+}
+
+int32_t __cdecl DirectWebApi2DeleteRequest(int64_t req_id) {
+    std::lock_guard<std::mutex> lock(g_psn_mutex);
+    g_web_reqs.erase(req_id);
+    return 0;
+}
+
+// ============================================================================
+// 256-slot per-export thunk tracer + PSPC state machine dispatch
+// ============================================================================
+
+enum class HandlerKind : uint8_t {
+    SilentZero = 0,
+    ReturnOne,
+    PsPcInit,
+    PsPcInitInternal,
+    PsPcTerminate,
+    PsPcCollection,
+    UserLoadLastSignIn,
+    UserLoadDist,
+    UserLoadByAccountId,
+    NpGetUserIdByAccountId,
+    NpRegisterStateCb,
+    NpUnregisterStateCb,
+    NpCheckCallback,
+    NpGetState,
+    NpGetAccountIdA,
+    NpGetOnlineId,
+    NpGetAccountCountryA,
+    NpGetAccountAge,
+    SigninInit,
+    SigninOpen,
+    SigninStatus,
+    SigninGetResult,
+    SigninClose,
+    SigninTerm,
+    AllocPositiveHandle,
+    AsyncPollOrWait,
+    AuthGetCodeV3,
+    PushCreateContext,
+    LogOnlyZero,
+};
+
+struct ExportSlot {
+    std::string name;
+    HandlerKind kind = HandlerKind::SilentZero;
+    std::atomic<int> call_count{0};
+    int log_limit = 3;
+};
+
+ExportSlot g_slots[kMaxPsPcSlots];
+std::unordered_map<std::string, size_t> g_slot_by_name;
+std::atomic<size_t> g_slot_count{0};
+std::mutex g_slot_mutex;
+
+HandlerKind ClassifyExport(const char* name, int& out_log_limit) {
+    out_log_limit = 3;
+    if (std::strcmp(name, "scePsPcIsSupportedPlatform") == 0) return HandlerKind::ReturnOne;
+    if (std::strcmp(name, "scePsPcInitialize") == 0) return HandlerKind::PsPcInit;
+    if (std::strcmp(name, "scePsPcInitializeInternal") == 0) return HandlerKind::PsPcInitInternal;
+    if (std::strcmp(name, "scePsPcTerminate") == 0) return HandlerKind::PsPcTerminate;
+    if (std::strcmp(name, "scePsPcSetDeviceDataCollectionSetting") == 0) return HandlerKind::PsPcCollection;
+
+    if (std::strcmp(name, "sceUserServiceLoadLastSignInUser") == 0) return HandlerKind::UserLoadLastSignIn;
+    if (std::strcmp(name, "sceUserServiceLoadPsPcDistUser") == 0) return HandlerKind::UserLoadDist;
+    if (std::strcmp(name, "sceUserServiceLoadUserByAccountId") == 0) return HandlerKind::UserLoadByAccountId;
+    if (std::strcmp(name, "sceNpGetUserIdByAccountId") == 0) return HandlerKind::NpGetUserIdByAccountId;
+
+    if (std::strcmp(name, "sceNpRegisterStateCallbackA") == 0) return HandlerKind::NpRegisterStateCb;
+    if (std::strcmp(name, "sceNpUnregisterStateCallbackA") == 0) return HandlerKind::NpUnregisterStateCb;
+    if (std::strcmp(name, "sceNpCheckCallback") == 0) { out_log_limit = 1; return HandlerKind::NpCheckCallback; }
+    if (std::strcmp(name, "sceNpGetState") == 0) return HandlerKind::NpGetState;
+    if (std::strcmp(name, "sceNpGetAccountIdA") == 0) return HandlerKind::NpGetAccountIdA;
+    if (std::strcmp(name, "sceNpGetOnlineId") == 0) return HandlerKind::NpGetOnlineId;
+    if (std::strcmp(name, "sceNpGetAccountCountryA") == 0) return HandlerKind::NpGetAccountCountryA;
+    if (std::strcmp(name, "sceNpGetAccountAge") == 0) return HandlerKind::NpGetAccountAge;
+
+    if (std::strcmp(name, "sceSigninDialogInitialize") == 0) return HandlerKind::SigninInit;
+    if (std::strcmp(name, "sceSigninDialogOpen") == 0) return HandlerKind::SigninOpen;
+    if (std::strcmp(name, "sceSigninDialogUpdateStatus") == 0 ||
+        std::strcmp(name, "sceSigninDialogGetStatus") == 0) {
+        out_log_limit = 4;
+        return HandlerKind::SigninStatus;
+    }
+    if (std::strcmp(name, "sceSigninDialogGetResult") == 0) return HandlerKind::SigninGetResult;
+    if (std::strcmp(name, "sceSigninDialogClose") == 0) return HandlerKind::SigninClose;
+    if (std::strcmp(name, "sceSigninDialogTerminate") == 0) return HandlerKind::SigninTerm;
+
+    if (std::strcmp(name, "sceNpAuthCreateRequest") == 0 ||
+        std::strcmp(name, "sceNpAuthCreateAsyncRequest") == 0 ||
+        std::strcmp(name, "sceNpCreateRequest") == 0 ||
+        std::strcmp(name, "sceNpCreateAsyncRequest") == 0 ||
+        std::strcmp(name, "sceNpWebApi2Initialize") == 0 ||
+        std::strcmp(name, "sceNpWebApi2CreateUserContext") == 0 ||
+        std::strcmp(name, "sceNpWebApi2PushEventCreateHandle") == 0 ||
+        std::strcmp(name, "sceNpWebApi2PushEventCreateFilter") == 0 ||
+        std::strcmp(name, "sceNpWebApi2PushEventRegisterCallback") == 0 ||
+        std::strcmp(name, "sceNpWebApi2PushEventRegisterPushContextCallback") == 0 ||
+        std::strcmp(name, "sceNpSessionSignalingCrossplayCreateContext") == 0 ||
+        std::strcmp(name, "sceRudpCreateContext") == 0 ||
+        std::strcmp(name, "sceRudpPollCreate") == 0) {
+        out_log_limit = 10;
+        return HandlerKind::AllocPositiveHandle;
+    }
+
+    if (std::strcmp(name, "sceNpAuthPollAsync") == 0 ||
+        std::strcmp(name, "sceNpAuthWaitAsync") == 0 ||
+        std::strcmp(name, "sceNpPollAsync") == 0 ||
+        std::strcmp(name, "sceNpWaitAsync") == 0) {
+        out_log_limit = 6;
+        return HandlerKind::AsyncPollOrWait;
+    }
+
+    if (std::strcmp(name, "sceNpAuthGetAuthorizationCodeV3") == 0) return HandlerKind::AuthGetCodeV3;
+    if (std::strcmp(name, "sceNpWebApi2PushEventCreatePushContext") == 0) return HandlerKind::PushCreateContext;
+
+    if (std::strncmp(name, "sceNpSessionSignaling", 21) == 0 ||
+        std::strncmp(name, "sceRudp", 7) == 0) {
+        out_log_limit = (std::strcmp(name, "sceRudpProcessEvents") == 0) ? 1 : 12;
+        return HandlerKind::LogOnlyZero;
+    }
+
+    if (std::strcmp(name, "sceVoiceChatProcessEvent") == 0 ||
+        std::strcmp(name, "sceSystemServiceReceiveEvent") == 0 ||
+        std::strcmp(name, "sceCommonDialogIsUsed") == 0 ||
+        std::strcmp(name, "sceMsgDialogGetStatus") == 0 ||
+        std::strcmp(name, "sceNpCommerceDialogGetStatus") == 0) {
+        out_log_limit = 1;
+        return HandlerKind::SilentZero;
+    }
+
+    return HandlerKind::SilentZero;
+}
+
+int64_t DispatchPsPcCall(size_t slot_idx, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4) {
+    ExportSlot& slot = g_slots[slot_idx];
+    const int call_num = slot.call_count.fetch_add(1) + 1;
+    int64_t ret = 0;
+
+    switch (slot.kind) {
+        case HandlerKind::ReturnOne:
+            ret = 1;
+            break;
+        case HandlerKind::PsPcInit:
+        case HandlerKind::PsPcInitInternal:
+        case HandlerKind::PsPcTerminate:
+        case HandlerKind::PsPcCollection:
+        case HandlerKind::SilentZero:
+        case HandlerKind::LogOnlyZero:
+            ret = 0;
+            break;
+        case HandlerKind::UserLoadLastSignIn:
+        case HandlerKind::UserLoadDist: {
+            const int32_t uid = LocalUserId();
+            if (IsWritablePtr(a1, sizeof(int32_t))) {
+                *reinterpret_cast<int32_t*>(a1) = uid;
+            } else if (IsWritablePtr(a2, sizeof(int32_t))) {
+                *reinterpret_cast<int32_t*>(a2) = uid;
+            }
+            ret = 0;
+            break;
+        }
+        case HandlerKind::UserLoadByAccountId:
+        case HandlerKind::NpGetUserIdByAccountId: {
+            if (IsWritablePtr(a2, sizeof(int32_t))) {
+                *reinterpret_cast<int32_t*>(a2) = LocalUserId();
+            }
+            ret = 0;
+            break;
+        }
+        case HandlerKind::NpRegisterStateCb: {
+            g_state_cb_addr.store(a1);
+            g_state_cb_userdata.store(a2);
+            g_state_cb_fired.store(false);
+            ret = 1;
+            break;
+        }
+        case HandlerKind::NpUnregisterStateCb: {
+            g_state_cb_addr.store(0);
+            g_state_cb_userdata.store(0);
+            g_state_cb_fired.store(false);
+            ret = 0;
+            break;
+        }
+        case HandlerKind::NpCheckCallback: {
+            uintptr_t cb_addr = g_state_cb_addr.load();
+            if (cb_addr != 0 && !g_state_cb_fired.exchange(true)) {
+                if (IsExecutablePtr(cb_addr)) {
+                    auto cb = reinterpret_cast<FnNpStateCallbackA>(cb_addr);
+                    void* ud = reinterpret_cast<void*>(g_state_cb_userdata.load());
+                    GOT_LOG_INFO("psn-sdk", "Firing SceNpStateCallbackA(userId=0x%X, state=SIGNED_IN(2), ud=0x%p)",
+                                 static_cast<unsigned>(LocalUserId()), ud);
+                    cb(LocalUserId(), 2 /* SCE_NP_STATE_SIGNED_IN */, ud);
+                }
+            }
+            ret = 0;
+            break;
+        }
+        case HandlerKind::NpGetState: {
+            if (IsWritablePtr(a2, sizeof(int32_t))) {
+                *reinterpret_cast<int32_t*>(a2) = 2; // SCE_NP_STATE_SIGNED_IN
+            }
+            ret = 0;
+            break;
+        }
+        case HandlerKind::NpGetAccountIdA: {
+            if (IsWritablePtr(a2, sizeof(uint64_t))) {
+                *reinterpret_cast<uint64_t*>(a2) = LocalAccountId();
+            }
+            ret = 0;
+            break;
+        }
+        case HandlerKind::NpGetOnlineId: {
+            if (IsWritablePtr(a2, 20)) {
+                char* out = reinterpret_cast<char*>(a2);
+                std::memset(out, 0, 20);
+                std::string name;
+                {
+                    std::lock_guard<std::mutex> lock(g_psn_mutex);
+                    name = g_cfg.local_player_name;
+                }
+                if (name.empty()) name = g_cfg.is_host ? "HostP1" : "GuestP2";
+                size_t n = name.size() < 16 ? name.size() : 16;
+                std::memcpy(out, name.data(), n);
+            }
+            ret = 0;
+            break;
+        }
+        case HandlerKind::NpGetAccountCountryA: {
+            if (IsWritablePtr(a2, 3)) {
+                char* out = reinterpret_cast<char*>(a2);
+                out[0] = 'u';
+                out[1] = 's';
+                out[2] = '\0';
+            }
+            ret = 0;
+            break;
+        }
+        case HandlerKind::NpGetAccountAge: {
+            if (IsWritablePtr(a2, sizeof(int32_t))) {
+                *reinterpret_cast<int32_t*>(a2) = 25;
+            }
+            ret = 0;
+            break;
+        }
+        case HandlerKind::SigninInit:
+            g_signin_status.store(1); // INITIALIZED
+            ret = 0;
+            break;
+        case HandlerKind::SigninOpen:
+            g_signin_status.store(3); // FINISHED (checked at GhostOfTsushima.exe+0x54D090)
+            ret = 0;
+            break;
+        case HandlerKind::SigninStatus:
+            ret = g_signin_status.load();
+            break;
+        case HandlerKind::SigninGetResult:
+            if (IsWritablePtr(a1, sizeof(int32_t))) {
+                *reinterpret_cast<int32_t*>(a1) = 0; // SCE_COMMON_DIALOG_RESULT_OK
+            }
+            ret = 0;
+            break;
+        case HandlerKind::SigninClose:
+            g_signin_status.store(1);
+            ret = 0;
+            break;
+        case HandlerKind::SigninTerm:
+            g_signin_status.store(0);
+            ret = 0;
+            break;
+        case HandlerKind::AllocPositiveHandle:
+            ret = g_next_handle.fetch_add(1);
+            break;
+        case HandlerKind::AsyncPollOrWait:
+            if (IsWritablePtr(a2, sizeof(int32_t))) {
+                *reinterpret_cast<int32_t*>(a2) = 0; // SCE_OK
+            }
+            ret = 0; // FINISHED
+            break;
+        case HandlerKind::AuthGetCodeV3:
+            if (IsWritablePtr(a3, 24)) {
+                const char* code = "GOTCOOP_AUTH_CODE_0001";
+                std::memcpy(reinterpret_cast<void*>(a3), code, std::strlen(code) + 1);
+            }
+            if (IsWritablePtr(a4, sizeof(int32_t))) {
+                *reinterpret_cast<int32_t*>(a4) = 8;
+            }
+            ret = 0;
+            break;
+        case HandlerKind::PushCreateContext:
+            if (IsWritablePtr(a2, 37)) {
+                const char* uuid = g_cfg.is_host
+                                       ? "00000000-0000-4000-8000-000000000001"
+                                       : "00000000-0000-4000-8000-000000000002";
+                std::memcpy(reinterpret_cast<void*>(a2), uuid, 37);
+            }
+            ret = 0;
+            break;
+    }
+
+    if (call_num <= slot.log_limit) {
+        GOT_LOG_INFO("psn-call", "%s(0x%llX, 0x%llX, 0x%llX, 0x%llX) -> 0x%llX (#%d)",
+                     slot.name.c_str(),
+                     static_cast<unsigned long long>(a1),
+                     static_cast<unsigned long long>(a2),
+                     static_cast<unsigned long long>(a3),
+                     static_cast<unsigned long long>(a4),
+                     static_cast<unsigned long long>(ret),
+                     call_num);
+    }
+    return ret;
+}
+
+using FnThunk = int64_t(__cdecl*)(uint64_t, uint64_t, uint64_t, uint64_t);
+
+template <size_t I>
+int64_t __cdecl PsPcThunk(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4) {
+    return DispatchPsPcCall(I, a1, a2, a3, a4);
+}
+
+template <size_t... Is>
+constexpr std::array<FnThunk, sizeof...(Is)> MakeThunkTable(std::index_sequence<Is...>) {
+    return {&PsPcThunk<Is>...};
+}
+
+constexpr auto kThunks = MakeThunkTable(std::make_index_sequence<kMaxPsPcSlots>{});
+
+int32_t __cdecl FallbackOverflowStub() {
+    return 0;
+}
+
+FARPROC ResolveOrAllocatePsPcThunk(const char* proc_name) {
+    // Dedicated exact-signature bindings for >4-arg WebApi2 functions
+    if (std::strcmp(proc_name, "sceNpWebApi2CreateRequest") == 0) {
+        return reinterpret_cast<FARPROC>(&DirectWebApi2CreateRequest);
+    }
+    if (std::strcmp(proc_name, "sceNpWebApi2SendRequest") == 0) {
+        return reinterpret_cast<FARPROC>(&DirectWebApi2SendRequest);
+    }
+    if (std::strcmp(proc_name, "sceNpWebApi2ReadData") == 0) {
+        return reinterpret_cast<FARPROC>(&DirectWebApi2ReadData);
+    }
+    if (std::strcmp(proc_name, "sceNpWebApi2DeleteRequest") == 0) {
+        return reinterpret_cast<FARPROC>(&DirectWebApi2DeleteRequest);
+    }
+
+    std::lock_guard<std::mutex> lock(g_slot_mutex);
+    auto it = g_slot_by_name.find(proc_name);
+    if (it != g_slot_by_name.end()) {
+        return reinterpret_cast<FARPROC>(kThunks[it->second]);
+    }
+    size_t idx = g_slot_count.load();
+    if (idx >= kMaxPsPcSlots) {
+        return reinterpret_cast<FARPROC>(&FallbackOverflowStub);
+    }
+    int limit = 3;
+    g_slots[idx].name = proc_name;
+    g_slots[idx].kind = ClassifyExport(proc_name, limit);
+    g_slots[idx].log_limit = limit;
+    g_slots[idx].call_count.store(0);
+    g_slot_by_name[proc_name] = idx;
+    g_slot_count.store(idx + 1);
+    return reinterpret_cast<FARPROC>(kThunks[idx]);
+}
+
+// ============================================================================
+// LoadLibrary / GetProcAddress / WINHTTP hooks
+// ============================================================================
 
 bool IsPsnHost(const std::string& host) {
     std::string l = ToLowerA(host);
@@ -211,30 +692,6 @@ bool IsPsPcSdkPath(LPCWSTR path) {
         return static_cast<wchar_t>(std::towlower(c));
     });
     return w.find(L"pspcsdk.dll") != std::wstring::npos;
-}
-
-std::string BuildSyntheticPsnJson(const VirtualRequest& req) {
-    std::string l = ToLowerA(req.path);
-    if (l.find("playersessions") != std::string::npos || l.find("sessionmanager") != std::string::npos) {
-        std::string members = std::string("[{\"onlineId\":\"") + g_cfg.local_player_name +
-                              "\",\"accountId\":\"1000000000000001\",\"platform\":\"PC\"}";
-        if (!g_peer_name.empty()) {
-            members += ",{\"onlineId\":\"" + g_peer_name +
-                       "\",\"accountId\":\"1000000000000002\",\"platform\":\"PC\"}";
-        }
-        members += "]";
-        return "{\"sessionId\":\"" + g_virtual_session_id +
-               "\",\"nonPsnLeader\":{\"onlineId\":\"" + g_cfg.local_player_name +
-               "\"},\"players\":" + members + ",\"maxPlayers\":2,\"gotCoopEmulated\":true}";
-    }
-    if (l.find("entitlement") != std::string::npos) {
-        return "{\"entitlements\":[],\"gotCoopEmulated\":true}";
-    }
-    if (l.find("userprofile") != std::string::npos) {
-        return "{\"onlineId\":\"" + g_cfg.local_player_name +
-               "\",\"accountId\":\"1000000000000001\",\"gotCoopEmulated\":true}";
-    }
-    return "{\"status\":\"ok\",\"gotCoopEmulated\":true}";
 }
 
 HMODULE WINAPI HookLoadLibraryA(LPCSTR name) {
@@ -274,52 +731,7 @@ HMODULE WINAPI HookLoadLibraryExW(LPCWSTR name, HANDLE file, DWORD flags) {
 FARPROC WINAPI HookGetProcAddress(HMODULE mod, LPCSTR proc_name) {
     const uintptr_t tag = reinterpret_cast<uintptr_t>(mod);
     if (g_cfg.enabled && tag == kFakePsPcModuleTag && proc_name && !IS_INTRESOURCE(proc_name)) {
-        FARPROC mapped = nullptr;
-        // Core PsPcSdk lifecycle
-        if (std::strcmp(proc_name, "scePsPcIsSupportedPlatform") == 0) mapped = reinterpret_cast<FARPROC>(&StubPsPcIsSupportedPlatform);
-        else if (std::strcmp(proc_name, "scePsPcInitialize") == 0) mapped = reinterpret_cast<FARPROC>(&StubPsPcInitialize);
-        else if (std::strcmp(proc_name, "scePsPcInitializeInternal") == 0) mapped = reinterpret_cast<FARPROC>(&StubPsPcInitializeInternal);
-        else if (std::strcmp(proc_name, "scePsPcTerminate") == 0) mapped = reinterpret_cast<FARPROC>(&StubPsPcTerminate);
-        else if (std::strcmp(proc_name, "scePsPcSetDeviceDataCollectionSetting") == 0) mapped = reinterpret_cast<FARPROC>(&StubPsPcSetDeviceDataCollectionSetting);
-        else if (std::strcmp(proc_name, "scePsPcHookApiCall") == 0) mapped = reinterpret_cast<FARPROC>(&StubPsPcHookApiCall);
-        // Identity stubs
-        else if (std::strcmp(proc_name, "sceNpGetState") == 0) mapped = reinterpret_cast<FARPROC>(&StubNpGetState);
-        else if (std::strcmp(proc_name, "sceNpGetAccountIdA") == 0) mapped = reinterpret_cast<FARPROC>(&StubNpGetAccountIdA);
-        else if (std::strcmp(proc_name, "sceNpGetOnlineId") == 0) mapped = reinterpret_cast<FARPROC>(&StubNpGetOnlineId);
-        else if (std::strcmp(proc_name, "sceNpGetAccountCountryA") == 0) mapped = reinterpret_cast<FARPROC>(&StubNpGetAccountCountryA);
-        // Silent per-frame pollers / dialog status checks
-        else if (std::strcmp(proc_name, "sceCommonDialogIsUsed") == 0 ||
-                 std::strcmp(proc_name, "sceMsgDialogGetStatus") == 0 ||
-                 std::strcmp(proc_name, "sceSigninDialogGetStatus") == 0 ||
-                 std::strcmp(proc_name, "sceNpCommerceDialogGetStatus") == 0 ||
-                 std::strcmp(proc_name, "sceNpCheckCallback") == 0 ||
-                 std::strcmp(proc_name, "sceVoiceChatProcessEvent") == 0 ||
-                 std::strcmp(proc_name, "sceRudpProcessEvents") == 0 ||
-                 std::strcmp(proc_name, "sceSystemServiceReceiveEvent") == 0) {
-            mapped = reinterpret_cast<FARPROC>(&StubPsPcSilentOk);
-        }
-        // Rate-limited Milestone 2 Legends telemetry
-        else if (std::strcmp(proc_name, "sceNpWebApi2CreateRequest") == 0) mapped = reinterpret_cast<FARPROC>(&StubWebApi2CreateRequest);
-        else if (std::strcmp(proc_name, "sceNpWebApi2SendRequest") == 0) mapped = reinterpret_cast<FARPROC>(&StubWebApi2SendRequest);
-        else if (std::strcmp(proc_name, "sceNpSessionSignalingCrossplayInitialize") == 0) mapped = reinterpret_cast<FARPROC>(&StubSigInit);
-        else if (std::strcmp(proc_name, "sceNpSessionSignalingCrossplayActivateSession") == 0) mapped = reinterpret_cast<FARPROC>(&StubSigActivateSession);
-        else if (std::strcmp(proc_name, "sceNpSessionSignalingCrossplayEstablishConnection") == 0) mapped = reinterpret_cast<FARPROC>(&StubSigEstablishConn);
-        else if (std::strcmp(proc_name, "sceRudpInit") == 0) mapped = reinterpret_cast<FARPROC>(&StubRudpInit);
-        else if (std::strcmp(proc_name, "sceRudpCreateContext") == 0) mapped = reinterpret_cast<FARPROC>(&StubRudpCreateContext);
-        else if (std::strcmp(proc_name, "sceRudpBind") == 0) mapped = reinterpret_cast<FARPROC>(&StubRudpBind);
-        else if (std::strcmp(proc_name, "sceRudpInitiate") == 0) mapped = reinterpret_cast<FARPROC>(&StubRudpInitiate);
-
-        if (mapped) {
-            g_mapped_exports.fetch_add(1);
-            return mapped;
-        }
-        int u = g_unmapped_exports.fetch_add(1) + 1;
-        GOT_LOG_DEBUG("psn", "Unmapped PsPcSdk export: %s -> silent stub(0)", proc_name);
-        if (u == 1 || u == 50 || u == 150 || u == 210) {
-            GOT_LOG_INFO("psn", "PsPcSdk export resolution progress: mapped=%d unmapped_silent=%d",
-                         g_mapped_exports.load(), u);
-        }
-        return reinterpret_cast<FARPROC>(&StubPsPcSilentOk);
+        return ResolveOrAllocatePsPcThunk(proc_name);
     }
     return g_orig_GetProcAddress(mod, proc_name);
 }
@@ -381,15 +793,9 @@ BOOL WINAPI HookWinHttpSendRequest(
         auto it = g_reqs.find(request);
         if (g_cfg.enabled && g_cfg.block_official_http && it != g_reqs.end() && it->second.is_psn) {
             intercepted = true;
-            it->second.response_body = BuildSyntheticPsnJson(it->second);
+            it->second.response_body = BuildSyntheticPsnJson(it->second.path);
             it->second.read_offset = 0;
             it->second.response_ready = true;
-
-            std::string body_preview;
-            if (optional && optional_len > 0) {
-                size_t copy_len = optional_len < 1024 ? optional_len : 1024;
-                body_preview.assign(static_cast<const char*>(optional), copy_len);
-            }
             signal_json = "{\"type\":\"psn_http\",\"method\":\"" + it->second.method +
                           "\",\"path\":\"" + it->second.path + "\",\"bodyLen\":" +
                           std::to_string(optional_len) + "}";
@@ -534,7 +940,7 @@ bool InstallPsnBridgeHooks(HMODULE target_module, const PsnBridgeConfig& cfg) {
     http_hooks += HookModuleImport(target_module, "WINHTTP.dll", "WinHttpCloseHandle", &HookWinHttpCloseHandle, reinterpret_cast<void**>(&g_orig_WinHttpCloseHandle)) ? 1 : 0;
 
     g_installed = (k32_hooks > 0 || http_hooks > 0);
-    GOT_LOG_INFO("psn", "PSN-less bridge hooks installed (KERNEL32=%d/5, WINHTTP=%d/7, block_sony_http=%d)",
+    GOT_LOG_INFO("psn", "PSN-less bridge hooks installed (KERNEL32=%d/5, WINHTTP=%d/7, 256-slot tracer active, block_sony_http=%d)",
                  k32_hooks, http_hooks, g_cfg.block_official_http ? 1 : 0);
     return g_installed;
 }

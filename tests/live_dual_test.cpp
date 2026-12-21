@@ -233,10 +233,14 @@ int main() {
         if (host_tel.udp_connected.load() && guest_tel.udp_connected.load() &&
             host_tel.probe_done.load() && guest_tel.probe_done.load() && !sent_pings) {
             sent_pings = true;
-            PrintLine("TEST", "Both instances CONNECTED + PROBED! Sending ping + observing game init for 4s...");
+            PrintLine("TEST", "Both instances CONNECTED + PROBED! Sending ping + observing PSPC calls (up to 8s)...");
             host_ipc.SendLine("CMD|ping");
             guest_ipc.SendLine("CMD|ping");
-            Sleep(4000);
+            for (int w = 0; w < 32; ++w) {
+                Sleep(250);
+                if (!IsProcessAlive(host_pid) || !IsProcessAlive(guest_pid)) break;
+                if (host_tel.psn_event_seen.load() && guest_tel.psn_event_seen.load() && w >= 12) break;
+            }
             break;
         }
 
