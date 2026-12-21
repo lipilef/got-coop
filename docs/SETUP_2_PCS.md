@@ -46,3 +46,19 @@ Com o jogo aberto pelo Launcher:
 Com a opção **Isolar Saves (got-coop-saves)** marcada (padrão), seus saves do co-op ficam separados em:
 `Documentos\Ghost of Tsushima DIRECTOR'S CUT\got-coop-saves\`
 Seu save original da campanha nunca é tocado.
+
+## 6. Testar 2 Instâncias no Mesmo PC (Localhost)
+O `GhostOfTsushima.exe` não possui trava de instância única (sem `CreateMutexW`), então você pode rodar Host e Convidado juntos no mesmo PC:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\run_dual_local.ps1
+```
+
+Isso abre duas janelas independentes do Launcher (`HOST` e `GUEST`), cada uma com:
+- Pipe IPC exclusivo por PID
+- Config separada (`dist\host_local.ini` e `dist\guest_local.ini`)
+- Log separado (`dist\host_local_mod.log` e `dist\guest_local_mod.log`)
+- Pasta de save isolada (`got-coop-saves-host` e `got-coop-saves-guest`)
+- Conexão por **IP Direto (`127.0.0.1:27060`)** (no mesmo PC, não use Steam P2P pois os dois clientes têm o mesmo `SteamID64`).
+
+**Dica:** para 2 instâncias no mesmo PC, configure o jogo em **Modo Janela 720p**, gráfico **Baixo** e **FPS limitado a 30**.

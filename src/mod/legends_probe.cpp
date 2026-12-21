@@ -16,7 +16,7 @@ struct ProbeAnchorSpec {
 
 constexpr ProbeAnchorSpec kProbeSpecs[] = {
     {"pspc_sdk_dll", "PsPcSdk.dll", true},
-    {"sce_pspc_init", "scePsPcInitialize", true},
+    {"sce_pspc_init", "scePsPcInitialize", false},
     {"sce_pspc_init_internal", "scePsPcInitializeInternal", true},
     {"npweb_spage", "CNpwebRequest::SPage", true},
     {"psn_session_created", "psn:sessionManager:playerSession:created", true},

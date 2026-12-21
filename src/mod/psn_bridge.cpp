@@ -45,6 +45,8 @@ std::unordered_map<HINTERNET, VirtualConnection> g_conns;
 std::unordered_map<HINTERNET, VirtualRequest> g_reqs;
 
 // Original function pointers
+using FnLoadLibraryA = HMODULE(WINAPI*)(LPCSTR);
+using FnLoadLibraryExA = HMODULE(WINAPI*)(LPCSTR, HANDLE, DWORD);
 using FnLoadLibraryW = HMODULE(WINAPI*)(LPCWSTR);
 using FnLoadLibraryExW = HMODULE(WINAPI*)(LPCWSTR, HANDLE, DWORD);
 using FnGetProcAddress = FARPROC(WINAPI*)(HMODULE, LPCSTR);
@@ -57,6 +59,8 @@ using FnWinHttpQueryHeaders = BOOL(WINAPI*)(HINTERNET, DWORD, LPCWSTR, LPVOID, L
 using FnWinHttpReadData = BOOL(WINAPI*)(HINTERNET, LPVOID, DWORD, LPDWORD);
 using FnWinHttpCloseHandle = BOOL(WINAPI*)(HINTERNET);
 
+FnLoadLibraryA g_orig_LoadLibraryA = nullptr;
+FnLoadLibraryExA g_orig_LoadLibraryExA = nullptr;
 FnLoadLibraryW g_orig_LoadLibraryW = nullptr;
 FnLoadLibraryExW g_orig_LoadLibraryExW = nullptr;
 FnGetProcAddress g_orig_GetProcAddress = nullptr;
@@ -126,6 +130,11 @@ bool IsPsnPath(const std::string& path) {
            l.find("np:") != std::string::npos;
 }
 
+bool IsPsPcSdkPathA(LPCSTR path) {
+    if (!path) return false;
+    return ToLowerA(path).find("pspcsdk.dll") != std::string::npos;
+}
+
 bool IsPsPcSdkPath(LPCWSTR path) {
     if (!path) return false;
     std::wstring w(path);
@@ -157,6 +166,22 @@ std::string BuildSyntheticPsnJson(const VirtualRequest& req) {
                "\",\"accountId\":\"1000000000000001\",\"gotCoopEmulated\":true}";
     }
     return "{\"status\":\"ok\",\"gotCoopEmulated\":true}";
+}
+
+HMODULE WINAPI HookLoadLibraryA(LPCSTR name) {
+    if (g_cfg.enabled && IsPsPcSdkPathA(name)) {
+        GOT_LOG_INFO("psn", "Intercepted LoadLibraryA('%s') -> returning local PsPcSdk stub handle", name);
+        return reinterpret_cast<HMODULE>(kFakePsPcModuleTag);
+    }
+    return g_orig_LoadLibraryA(name);
+}
+
+HMODULE WINAPI HookLoadLibraryExA(LPCSTR name, HANDLE file, DWORD flags) {
+    if (g_cfg.enabled && IsPsPcSdkPathA(name)) {
+        GOT_LOG_INFO("psn", "Intercepted LoadLibraryExA('%s') -> returning local PsPcSdk stub handle", name);
+        return reinterpret_cast<HMODULE>(kFakePsPcModuleTag);
+    }
+    return g_orig_LoadLibraryExA(name, file, flags);
 }
 
 HMODULE WINAPI HookLoadLibraryW(LPCWSTR name) {
@@ -398,6 +423,8 @@ bool InstallPsnBridgeHooks(HMODULE target_module, const PsnBridgeConfig& cfg) {
     }
 
     int k32_hooks = 0;
+    k32_hooks += HookModuleImport(target_module, "KERNEL32.dll", "LoadLibraryA", &HookLoadLibraryA, reinterpret_cast<void**>(&g_orig_LoadLibraryA)) ? 1 : 0;
+    k32_hooks += HookModuleImport(target_module, "KERNEL32.dll", "LoadLibraryExA", &HookLoadLibraryExA, reinterpret_cast<void**>(&g_orig_LoadLibraryExA)) ? 1 : 0;
     k32_hooks += HookModuleImport(target_module, "KERNEL32.dll", "LoadLibraryW", &HookLoadLibraryW, reinterpret_cast<void**>(&g_orig_LoadLibraryW)) ? 1 : 0;
     k32_hooks += HookModuleImport(target_module, "KERNEL32.dll", "LoadLibraryExW", &HookLoadLibraryExW, reinterpret_cast<void**>(&g_orig_LoadLibraryExW)) ? 1 : 0;
     k32_hooks += HookModuleImport(target_module, "KERNEL32.dll", "GetProcAddress", &HookGetProcAddress, reinterpret_cast<void**>(&g_orig_GetProcAddress)) ? 1 : 0;
@@ -412,7 +439,7 @@ bool InstallPsnBridgeHooks(HMODULE target_module, const PsnBridgeConfig& cfg) {
     http_hooks += HookModuleImport(target_module, "WINHTTP.dll", "WinHttpCloseHandle", &HookWinHttpCloseHandle, reinterpret_cast<void**>(&g_orig_WinHttpCloseHandle)) ? 1 : 0;
 
     g_installed = (k32_hooks > 0 || http_hooks > 0);
-    GOT_LOG_INFO("psn", "PSN-less bridge hooks installed (KERNEL32=%d/3, WINHTTP=%d/7, block_sony_http=%d)",
+    GOT_LOG_INFO("psn", "PSN-less bridge hooks installed (KERNEL32=%d/5, WINHTTP=%d/7, block_sony_http=%d)",
                  k32_hooks, http_hooks, g_cfg.block_official_http ? 1 : 0);
     return g_installed;
 }

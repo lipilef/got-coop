@@ -31,6 +31,16 @@ std::wstring GetModuleDirectory(HMODULE mod) {
     return (slash != std::wstring::npos) ? path.substr(0, slash) : L".";
 }
 
+std::wstring ReadEnvVar(const wchar_t* name) {
+    DWORD needed = GetEnvironmentVariableW(name, nullptr, 0);
+    if (needed == 0) return {};
+    std::wstring buf(needed, L'\0');
+    DWORD got = GetEnvironmentVariableW(name, buf.data(), needed);
+    if (got == 0) return {};
+    buf.resize(got);
+    return buf;
+}
+
 // Executed on the game's main thread OUTSIDE the Windows loader lock,
 // right inside CRT startup before GhostOfTsushima.exe runs WinMain.
 void RunSafeBootstrap() {
@@ -40,16 +50,24 @@ void RunSafeBootstrap() {
 
     HMODULE game_mod = GetModuleHandleW(nullptr);
     std::wstring mod_dir = GetModuleDirectory(g_self_module);
-    std::wstring ini_path = mod_dir + L"\\got_coop.ini";
-    std::wstring log_path = mod_dir + L"\\got_coop_mod.log";
+
+    std::wstring env_ini = ReadEnvVar(L"GOT_COOP_INI");
+    std::wstring env_log = ReadEnvVar(L"GOT_COOP_LOG");
+    std::wstring env_pipe = ReadEnvVar(L"GOT_COOP_IPC_PIPE");
+
+    std::wstring ini_path = env_ini.empty() ? (mod_dir + L"\\got_coop.ini") : env_ini;
+    std::wstring log_path = env_log.empty() ? (mod_dir + L"\\got_coop_mod.log") : env_log;
+    std::wstring ipc_pipe = env_pipe.empty() ? std::wstring(gotcoop::kIpcPipeName) : env_pipe;
 
     gotcoop::Logger::Instance().SetLogFile(log_path);
-    GOT_LOG_INFO("init", "got_coop.dll bootstrap starting (PID=%lu, module_dir=%s)",
-                 GetCurrentProcessId(), gotcoop::WideToUtf8(mod_dir).c_str());
+    GOT_LOG_INFO("init", "got_coop.dll bootstrap starting (PID=%lu, ini=%s, pipe=%s)",
+                 GetCurrentProcessId(),
+                 gotcoop::WideToUtf8(ini_path).c_str(),
+                 gotcoop::WideToUtf8(ipc_pipe).c_str());
 
     gotcoop::CoopConfig cfg = gotcoop::CoopConfig::Defaults();
     if (!cfg.LoadFromFile(ini_path)) {
-        GOT_LOG_WARN("init", "got_coop.ini not found next to DLL; using defaults");
+        GOT_LOG_WARN("init", "INI not found at %s; using defaults", gotcoop::WideToUtf8(ini_path).c_str());
     }
 
     if (cfg.isolate_saves) {
@@ -65,7 +83,7 @@ void RunSafeBootstrap() {
     psn_cfg.is_host = (cfg.role == gotcoop::Role::Host);
     gotcoop::InstallPsnBridgeHooks(game_mod, psn_cfg);
 
-    g_session.Start(game_mod, ini_path, cfg);
+    g_session.Start(game_mod, ini_path, ipc_pipe, cfg);
 }
 
 void WINAPI HookGetStartupInfoW(LPSTARTUPINFOW info) {

@@ -87,7 +87,9 @@ HFONT g_mono_font = nullptr;
 gotcoop::CoopConfig g_cfg;
 std::wstring g_app_dir;
 std::wstring g_ini_path;
+std::wstring g_log_path;
 std::wstring g_dll_path;
+std::wstring g_pipe_name;
 gotcoop::IpcServer g_ipc;
 
 std::mutex g_log_queue_mutex;
@@ -323,7 +325,14 @@ void HandleSaveConfig(bool silent = false) {
 void HandleLaunch() {
     HandleSaveConfig(true);
     AppendLogUi(L"[launcher] Iniciando GhostOfTsushima.exe (CREATE_SUSPENDED) + injeção precoce de got_coop.dll...");
-    auto res = gotcoop::LaunchAndInject(g_cfg.game_exe_path, g_dll_path, g_cfg.steam_app_id);
+    gotcoop::LaunchOptions opts{};
+    opts.exe_path = g_cfg.game_exe_path;
+    opts.dll_path = g_dll_path;
+    opts.steam_app_id = g_cfg.steam_app_id;
+    opts.ini_path = g_ini_path;
+    opts.log_path = g_log_path;
+    opts.ipc_pipe_name = g_pipe_name;
+    auto res = gotcoop::LaunchAndInject(opts);
     if (res.ok) {
         std::wstring msg = L"[launcher] OK! Jogo iniciado (PID=" + std::to_wstring(res.pid) +
                            L") com got_coop.dll injetada antes do WinMain.";
@@ -357,12 +366,13 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
         case WM_CREATE:
             BuildUi(hwnd);
             SyncUiFromConfig();
-            AppendLogUi(L"=== got-coop Launcher v0.1 (Milestone 1: PSN-less Bridge + Hybrid Netcode) ===");
-            AppendLogUi(L"[launcher] IPC Named Pipe ativo em \\\\.\\pipe\\got_coop_ipc_v1");
-            AppendLogUi(L"[launcher] Saves isolados por padrão em Documents\\Ghost of Tsushima DIRECTOR'S CUT\\got-coop-saves");
+            AppendLogUi(L"=== got-coop Launcher v0.2 (Suporte Dual-Instance + PSN-less Bridge + Hybrid Netcode) ===");
+            AppendLogUi(L"[launcher] IPC Pipe exclusivo: " + g_pipe_name);
+            AppendLogUi(L"[launcher] Config ativa: " + g_ini_path);
+            AppendLogUi(L"[launcher] Saves isolados em: Documents\\Ghost of Tsushima DIRECTOR'S CUT\\" + g_cfg.save_subdir);
             g_ipc.Start([](const std::string& line) {
                 EnqueueIpcLine(line);
-            });
+            }, g_pipe_name);
             return 0;
 
         case WM_APP_IPC_LINE: {
@@ -420,6 +430,27 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     g_app_dir = GetExeDirectory();
     g_ini_path = g_app_dir + L"\\got_coop.ini";
     g_dll_path = g_app_dir + L"\\got_coop.dll";
+    g_pipe_name = L"\\\\.\\pipe\\got_coop_ipc_" + std::to_wstring(GetCurrentProcessId());
+
+    // Optional CLI: got_coop_launcher.exe --config <path_to_ini>
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (argv) {
+        for (int i = 1; i + 1 < argc; ++i) {
+            if (_wcsicmp(argv[i], L"--config") == 0) {
+                std::wstring arg = argv[i + 1];
+                if (arg.find(L':') != std::wstring::npos || arg.rfind(L"\\\\", 0) == 0) {
+                    g_ini_path = arg;
+                } else {
+                    g_ini_path = g_app_dir + L"\\" + arg;
+                }
+            }
+        }
+        LocalFree(argv);
+    }
+
+    size_t dot = g_ini_path.find_last_of(L'.');
+    g_log_path = (dot != std::wstring::npos ? g_ini_path.substr(0, dot) : g_ini_path) + L"_mod.log";
 
     g_cfg = gotcoop::CoopConfig::Defaults();
     if (!g_cfg.LoadFromFile(g_ini_path)) {
@@ -439,10 +470,14 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     RECT wr{0, 0, 778, 608};
     AdjustWindowRectEx(&wr, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE, 0);
 
+    std::wstring role_label = g_cfg.role == gotcoop::Role::Host ? L"HOST" : L"GUEST";
+    std::wstring win_title = L"Ghost of Tsushima Co-op Launcher [" + role_label + L"] - " +
+                             gotcoop::Utf8ToWide(g_cfg.player_name);
+
     HWND hwnd = CreateWindowExW(
         0,
         wc.lpszClassName,
-        L"Ghost of Tsushima Co-op Launcher (got-coop)",
+        win_title.c_str(),
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
         CW_USEDEFAULT, CW_USEDEFAULT,
         wr.right - wr.left, wr.bottom - wr.top,

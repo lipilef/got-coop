@@ -24,7 +24,11 @@ SessionManager::~SessionManager() {
     Stop();
 }
 
-void SessionManager::Start(HMODULE game_module, const std::wstring& ini_path, const CoopConfig& cfg) {
+void SessionManager::Start(
+    HMODULE game_module,
+    const std::wstring& ini_path,
+    const std::wstring& ipc_pipe_name,
+    const CoopConfig& cfg) {
     if (running_.load()) return;
     game_module_ = game_module;
     ini_path_ = ini_path;
@@ -39,7 +43,7 @@ void SessionManager::Start(HMODULE game_module, const std::wstring& ini_path, co
 
     ipc_.Start([this](const std::string& cmd) {
         HandleIpcCommand(cmd);
-    });
+    }, ipc_pipe_name);
 
     SetPsnSignalSender([this](const std::string& json) {
         SendPsnSignal(json);

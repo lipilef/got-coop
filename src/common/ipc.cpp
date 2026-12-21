@@ -35,9 +35,10 @@ IpcServer::~IpcServer() {
     Stop();
 }
 
-bool IpcServer::Start(IpcMessageHandler on_message) {
+bool IpcServer::Start(IpcMessageHandler on_message, const std::wstring& pipe_name) {
     if (running_.load()) return true;
     on_message_ = std::move(on_message);
+    pipe_name_ = pipe_name.empty() ? kIpcPipeName : pipe_name;
     running_.store(true);
     worker_ = std::thread(&IpcServer::ServerLoop, this);
     return true;
@@ -55,7 +56,7 @@ void IpcServer::Stop() {
         }
     }
     // Poke ConnectNamedPipe if blocked waiting for a client
-    HANDLE wake = CreateFileW(kIpcPipeName, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    HANDLE wake = CreateFileW(pipe_name_.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
     if (wake != INVALID_HANDLE_VALUE) {
         CloseHandle(wake);
     }
@@ -82,7 +83,7 @@ bool IpcServer::SendLine(const std::string& line) {
 void IpcServer::ServerLoop() {
     while (running_.load()) {
         HANDLE h = CreateNamedPipeW(
-            kIpcPipeName,
+            pipe_name_.c_str(),
             PIPE_ACCESS_DUPLEX,
             PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
             1,
@@ -169,9 +170,10 @@ IpcClient::~IpcClient() {
     Stop();
 }
 
-bool IpcClient::Start(IpcMessageHandler on_command) {
+bool IpcClient::Start(IpcMessageHandler on_command, const std::wstring& pipe_name) {
     if (running_.load()) return true;
     on_command_ = std::move(on_command);
+    pipe_name_ = pipe_name.empty() ? kIpcPipeName : pipe_name;
     running_.store(true);
     worker_ = std::thread(&IpcClient::ClientLoop, this);
     return true;
@@ -209,7 +211,7 @@ bool IpcClient::SendLine(const std::string& line) {
 void IpcClient::ClientLoop() {
     while (running_.load()) {
         HANDLE h = CreateFileW(
-            kIpcPipeName,
+            pipe_name_.c_str(),
             GENERIC_READ | GENERIC_WRITE,
             0,
             nullptr,

@@ -21,7 +21,11 @@ public:
     SessionManager() = default;
     ~SessionManager();
 
-    void Start(HMODULE game_module, const std::wstring& ini_path, const CoopConfig& cfg);
+    void Start(
+        HMODULE game_module,
+        const std::wstring& ini_path,
+        const std::wstring& ipc_pipe_name,
+        const CoopConfig& cfg);
     void Stop();
 
     void HandleIpcCommand(const std::string& line);

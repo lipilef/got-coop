@@ -4,6 +4,7 @@
 #include "../common/logger.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cwctype>
 
 namespace gotcoop {
@@ -12,6 +13,15 @@ namespace {
 
 std::wstring g_save_subdir = L"got-coop-saves";
 bool g_installed = false;
+std::atomic<int> g_logged_redirects{0};
+
+void LogRedirectedPath(const char* api, const std::wstring& original, const std::wstring& redirected) {
+    int n = g_logged_redirects.fetch_add(1);
+    if (n < 12) {
+        GOT_LOG_INFO("save", "Redirected %s: '%s' -> '%s'",
+                     api, WideToUtf8(original).c_str(), WideToUtf8(redirected).c_str());
+    }
+}
 
 using FnCreateFileW = HANDLE(WINAPI*)(LPCWSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE);
 using FnCreateDirectoryW = BOOL(WINAPI*)(LPCWSTR, LPSECURITY_ATTRIBUTES);
@@ -19,6 +29,8 @@ using FnGetFileAttributesW = DWORD(WINAPI*)(LPCWSTR);
 using FnGetFileAttributesExW = BOOL(WINAPI*)(LPCWSTR, GET_FILEEX_INFO_LEVELS, LPVOID);
 using FnDeleteFileW = BOOL(WINAPI*)(LPCWSTR);
 using FnMoveFileExW = BOOL(WINAPI*)(LPCWSTR, LPCWSTR, DWORD);
+using FnFindFirstFileW = HANDLE(WINAPI*)(LPCWSTR, LPWIN32_FIND_DATAW);
+using FnFindFirstFileExW = HANDLE(WINAPI*)(LPCWSTR, FINDEX_INFO_LEVELS, LPVOID, FINDEX_SEARCH_OPS, LPVOID, DWORD);
 
 FnCreateFileW g_orig_CreateFileW = nullptr;
 FnCreateDirectoryW g_orig_CreateDirectoryW = nullptr;
@@ -26,6 +38,8 @@ FnGetFileAttributesW g_orig_GetFileAttributesW = nullptr;
 FnGetFileAttributesExW g_orig_GetFileAttributesExW = nullptr;
 FnDeleteFileW g_orig_DeleteFileW = nullptr;
 FnMoveFileExW g_orig_MoveFileExW = nullptr;
+FnFindFirstFileW g_orig_FindFirstFileW = nullptr;
+FnFindFirstFileExW g_orig_FindFirstFileExW = nullptr;
 
 std::wstring ToLowerW(std::wstring s) {
     std::transform(s.begin(), s.end(), s.begin(), [](wchar_t c) {
@@ -57,6 +71,7 @@ HANDLE WINAPI HookCreateFileW(
     if (name) {
         std::wstring redir = RewriteSavePath(name, g_save_subdir);
         if (!redir.empty()) {
+            LogRedirectedPath("CreateFileW", name, redir);
             if (access & (GENERIC_WRITE | FILE_WRITE_DATA | FILE_APPEND_DATA)) {
                 EnsureParentDirectories(redir);
             }
@@ -70,6 +85,7 @@ BOOL WINAPI HookCreateDirectoryW(LPCWSTR path, LPSECURITY_ATTRIBUTES sa) {
     if (path) {
         std::wstring redir = RewriteSavePath(path, g_save_subdir);
         if (!redir.empty()) {
+            LogRedirectedPath("CreateDirectoryW", path, redir);
             EnsureParentDirectories(redir);
             return g_orig_CreateDirectoryW(redir.c_str(), sa);
         }
@@ -81,6 +97,7 @@ DWORD WINAPI HookGetFileAttributesW(LPCWSTR path) {
     if (path) {
         std::wstring redir = RewriteSavePath(path, g_save_subdir);
         if (!redir.empty()) {
+            LogRedirectedPath("GetFileAttributesW", path, redir);
             return g_orig_GetFileAttributesW(redir.c_str());
         }
     }
@@ -117,6 +134,34 @@ BOOL WINAPI HookMoveFileExW(LPCWSTR existing_file, LPCWSTR new_file, DWORD flags
         r1.empty() ? existing_file : r1.c_str(),
         r2.empty() ? new_file : r2.c_str(),
         flags);
+}
+
+HANDLE WINAPI HookFindFirstFileW(LPCWSTR path, LPWIN32_FIND_DATAW find_data) {
+    if (path) {
+        std::wstring redir = RewriteSavePath(path, g_save_subdir);
+        if (!redir.empty()) {
+            LogRedirectedPath("FindFirstFileW", path, redir);
+            return g_orig_FindFirstFileW(redir.c_str(), find_data);
+        }
+    }
+    return g_orig_FindFirstFileW(path, find_data);
+}
+
+HANDLE WINAPI HookFindFirstFileExW(
+    LPCWSTR path,
+    FINDEX_INFO_LEVELS info_level,
+    LPVOID find_data,
+    FINDEX_SEARCH_OPS search_op,
+    LPVOID search_filter,
+    DWORD additional_flags) {
+    if (path) {
+        std::wstring redir = RewriteSavePath(path, g_save_subdir);
+        if (!redir.empty()) {
+            LogRedirectedPath("FindFirstFileExW", path, redir);
+            return g_orig_FindFirstFileExW(redir.c_str(), info_level, find_data, search_op, search_filter, additional_flags);
+        }
+    }
+    return g_orig_FindFirstFileExW(path, info_level, find_data, search_op, search_filter, additional_flags);
 }
 
 } // namespace
@@ -170,9 +215,11 @@ bool InstallSaveRedirectHooks(HMODULE target_module, const std::wstring& save_su
     count += HookModuleImport(target_module, "KERNEL32.dll", "GetFileAttributesExW", &HookGetFileAttributesExW, reinterpret_cast<void**>(&g_orig_GetFileAttributesExW)) ? 1 : 0;
     count += HookModuleImport(target_module, "KERNEL32.dll", "DeleteFileW", &HookDeleteFileW, reinterpret_cast<void**>(&g_orig_DeleteFileW)) ? 1 : 0;
     count += HookModuleImport(target_module, "KERNEL32.dll", "MoveFileExW", &HookMoveFileExW, reinterpret_cast<void**>(&g_orig_MoveFileExW)) ? 1 : 0;
+    count += HookModuleImport(target_module, "KERNEL32.dll", "FindFirstFileW", &HookFindFirstFileW, reinterpret_cast<void**>(&g_orig_FindFirstFileW)) ? 1 : 0;
+    count += HookModuleImport(target_module, "KERNEL32.dll", "FindFirstFileExW", &HookFindFirstFileExW, reinterpret_cast<void**>(&g_orig_FindFirstFileExW)) ? 1 : 0;
 
     g_installed = (count > 0);
-    GOT_LOG_INFO("save", "Save redirection hooks installed (%d/6) -> subdir '%s'", count, WideToUtf8(g_save_subdir).c_str());
+    GOT_LOG_INFO("save", "Save redirection hooks installed (%d/8) -> subdir '%s'", count, WideToUtf8(g_save_subdir).c_str());
     return g_installed;
 }
 

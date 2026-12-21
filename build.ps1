@@ -12,7 +12,7 @@ if (-not (Test-Path $Vcvars)) {
 
 $BuildDir = Join-Path $Root "build"
 $DistDir = Join-Path $Root "dist"
-New-Item -ItemType Directory -Force -Path $BuildDir, "$BuildDir\mod", "$BuildDir\launcher", "$BuildDir\test", $DistDir | Out-Null
+New-Item -ItemType Directory -Force -Path $BuildDir, "$BuildDir\mod", "$BuildDir\launcher", "$BuildDir\test", "$BuildDir\dual", $DistDir | Out-Null
 
 $CommonSrc = @(
     "$Root\src\common\config.cpp",
@@ -41,6 +41,10 @@ $TestSrc = @(
     "$Root\src\mod\iat_hook.cpp",
     "$Root\src\mod\save_redirect.cpp"
 )
+$LiveDualSrc = @(
+    "$Root\tests\live_dual_test.cpp",
+    "$Root\src\launcher\injector.cpp"
+)
 
 function Join-Quoted([string[]]$Items) {
     return ($Items | ForEach-Object { "`"$_`"" }) -join " "
@@ -64,6 +68,10 @@ if errorlevel 1 exit /b 1
 
 echo [build] Compiling test_core.exe...
 cl.exe $CxxFlags /Fo"$BuildDir\test\\" $(Join-Quoted ($CommonSrc + $NetSrc + $TestSrc)) /Fe:"$BuildDir\test_core.exe" /link ws2_32.lib
+if errorlevel 1 exit /b 1
+
+echo [build] Compiling live_dual_test.exe...
+cl.exe $CxxFlags /Fo"$BuildDir\dual\\" $(Join-Quoted ($CommonSrc + $LiveDualSrc)) /Fe:"$BuildDir\live_dual_test.exe" /link user32.lib
 if errorlevel 1 exit /b 1
 
 echo [build] All targets built successfully.

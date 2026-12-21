@@ -48,6 +48,10 @@ python tools\re\analyze_got_exe.py
 python tools\re\inspect_psarc.py
 ```
 
-## Guia para 2 PCs
+## Guia para 2 PCs (ou 2 instâncias no mesmo PC)
 
-Consulte [SETUP_2_PCS.md](docs/SETUP_2_PCS.md).
+Consulte [SETUP_2_PCS.md](docs/SETUP_2_PCS.md). Para abrir 2 instâncias locais (`127.0.0.1:27060`) com saves e pipes IPC isolados no mesmo PC:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\run_dual_local.ps1
+```
