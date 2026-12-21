@@ -23,7 +23,7 @@ constexpr size_t kMaxPsPcSlots = 256;
 
 PsnBridgeConfig g_cfg{};
 PsnSignalSendFn g_signal_sender;
-std::mutex g_psn_mutex;
+std::recursive_mutex g_psn_mutex;
 bool g_installed = false;
 std::string g_peer_name;
 std::string g_virtual_session_id = "gotcoop-local-session-0001";
@@ -42,7 +42,7 @@ std::atomic<bool> g_state_cb_fired{false};
 struct VirtualWebApiRequest {
     std::string api_group;
     std::string path;
-    int32_t method = 0;
+    std::string method;
     std::string response_body;
     size_t read_offset = 0;
 };
@@ -166,14 +166,15 @@ std::string SafeReadCStr(const char* ptr, size_t max_len = 256) {
     return out;
 }
 
-std::string BuildSyntheticPsnJson(const std::string& path) {
+// Caller MUST already hold g_psn_mutex.
+std::string BuildSyntheticPsnJsonLocked(const std::string& path) {
     std::string l = ToLowerA(path);
-    std::string local_name;
-    std::string peer_name;
-    {
-        std::lock_guard<std::mutex> lock(g_psn_mutex);
-        local_name = g_cfg.local_player_name;
-        peer_name = g_peer_name;
+    const std::string& local_name = g_cfg.local_player_name;
+    const std::string& peer_name = g_peer_name;
+
+    if (l.find("communication/restriction") != std::string::npos ||
+        l.find("communicationrestriction") != std::string::npos) {
+        return "{\"restriction\":false,\"restricted\":false,\"status\":\"allowed\"}";
     }
     if (l.find("playersessions") != std::string::npos || l.find("sessionmanager") != std::string::npos) {
         std::string members = std::string("[{\"onlineId\":\"") + local_name +
@@ -212,22 +213,28 @@ int32_t __cdecl DirectWebApi2CreateRequest(
     int32_t user_ctx_id,
     const char* api_group,
     const char* path,
-    int32_t method,
+    const char* method_ptr,
     const void* /*content_param*/,
     int64_t* out_req_id) {
-    std::string grp = SafeReadCStr(api_group, 128);
-    std::string pth = SafeReadCStr(path, 256);
-    int64_t req_id = g_next_web_req_id.fetch_add(1);
-    {
-        std::lock_guard<std::mutex> lock(g_psn_mutex);
-        g_web_reqs[req_id] = VirtualWebApiRequest{grp, pth, method, "", 0};
+    try {
+        std::string grp = SafeReadCStr(api_group, 128);
+        std::string pth = SafeReadCStr(path, 256);
+        std::string mth = SafeReadCStr(method_ptr, 16);
+        int64_t req_id = g_next_web_req_id.fetch_add(1);
+        {
+            std::lock_guard<std::recursive_mutex> lock(g_psn_mutex);
+            g_web_reqs[req_id] = VirtualWebApiRequest{grp, pth, mth, "", 0};
+        }
+        if (IsWritablePtr(reinterpret_cast<uint64_t>(out_req_id), sizeof(int64_t))) {
+            *out_req_id = req_id;
+        }
+        GOT_LOG_INFO("psn-web", "CreateRequest(userCtx=%d, grp='%s', path='%s', method='%s') -> reqId=%lld",
+                     user_ctx_id, grp.c_str(), pth.c_str(), mth.c_str(), static_cast<long long>(req_id));
+        return 0;
+    } catch (...) {
+        GOT_LOG_ERROR("psn-web", "Exception caught in DirectWebApi2CreateRequest");
+        return -1;
     }
-    if (IsWritablePtr(reinterpret_cast<uint64_t>(out_req_id), sizeof(int64_t))) {
-        *out_req_id = req_id;
-    }
-    GOT_LOG_INFO("psn-web", "CreateRequest(userCtx=%d, grp='%s', path='%s', method=%d) -> reqId=%lld",
-                 user_ctx_id, grp.c_str(), pth.c_str(), method, static_cast<long long>(req_id));
-    return 0;
 }
 
 int32_t __cdecl DirectWebApi2SendRequest(
@@ -235,68 +242,85 @@ int32_t __cdecl DirectWebApi2SendRequest(
     const void* data,
     size_t data_size,
     void* resp_info) {
-    std::string pth;
-    std::string body_resp;
-    PsnSignalSendFn sender_copy;
-    std::string signal_json;
+    try {
+        std::string pth;
+        std::string body_resp;
+        PsnSignalSendFn sender_copy;
+        std::string signal_json;
 
-    {
-        std::lock_guard<std::mutex> lock(g_psn_mutex);
-        auto it = g_web_reqs.find(req_id);
-        if (it != g_web_reqs.end()) {
-            pth = it->second.path;
-            it->second.response_body = BuildSyntheticPsnJson(pth);
-            it->second.read_offset = 0;
-            body_resp = it->second.response_body;
-            signal_json = "{\"type\":\"webapi2\",\"grp\":\"" + it->second.api_group +
-                          "\",\"path\":\"" + pth + "\",\"method\":" +
-                          std::to_string(it->second.method) + ",\"len\":" +
-                          std::to_string(data_size) + "}";
-            sender_copy = g_signal_sender;
+        {
+            std::lock_guard<std::recursive_mutex> lock(g_psn_mutex);
+            auto it = g_web_reqs.find(req_id);
+            if (it != g_web_reqs.end()) {
+                pth = it->second.path;
+                it->second.response_body = BuildSyntheticPsnJsonLocked(pth);
+                it->second.read_offset = 0;
+                body_resp = it->second.response_body;
+                signal_json = "{\"type\":\"webapi2\",\"grp\":\"" + it->second.api_group +
+                              "\",\"path\":\"" + pth + "\",\"method\":\"" +
+                              it->second.method + "\",\"len\":" +
+                              std::to_string(data_size) + "}";
+                sender_copy = g_signal_sender;
+            }
         }
-    }
 
-    if (IsWritablePtr(reinterpret_cast<uint64_t>(resp_info), sizeof(int32_t))) {
-        // SceNpWebApi2ResponseInformationOption starts with httpStatus at offset 0
-        *static_cast<int32_t*>(resp_info) = 200;
-    }
+        const uint64_t resp_addr = reinterpret_cast<uint64_t>(resp_info);
+        if (IsWritablePtr(resp_addr, 32)) {
+            // Zero first 32 bytes so responseHeaderSize / status strings (+0x18) are safely 0
+            std::memset(resp_info, 0, 32);
+            *static_cast<int32_t*>(resp_info) = 200;
+        } else if (IsWritablePtr(resp_addr, sizeof(int32_t))) {
+            *static_cast<int32_t*>(resp_info) = 200;
+        }
 
-    std::string preview = (data && data_size > 0)
-                              ? SafeReadCStr(static_cast<const char*>(data), data_size < 160 ? data_size : 160)
-                              : "";
-    GOT_LOG_INFO("psn-web", "SendRequest(reqId=%lld, path='%s', size=%zu, body='%s') -> 200 (%zu bytes)",
-                 static_cast<long long>(req_id), pth.c_str(), data_size, preview.c_str(), body_resp.size());
+        std::string preview = (data && data_size > 0)
+                                  ? SafeReadCStr(static_cast<const char*>(data), data_size < 160 ? data_size : 160)
+                                  : "";
+        GOT_LOG_INFO("psn-web", "SendRequest(reqId=%lld, path='%s', size=%zu, body='%s') -> 200 (%zu bytes)",
+                     static_cast<long long>(req_id), pth.c_str(), data_size, preview.c_str(), body_resp.size());
 
-    if (sender_copy && !signal_json.empty()) {
-        sender_copy(signal_json);
+        if (sender_copy && !signal_json.empty()) {
+            sender_copy(signal_json);
+        }
+        return 0;
+    } catch (...) {
+        GOT_LOG_ERROR("psn-web", "Exception caught in DirectWebApi2SendRequest");
+        return -1;
     }
-    return 0;
 }
 
 int32_t __cdecl DirectWebApi2ReadData(
     int64_t req_id,
     void* buf,
     size_t size) {
-    std::lock_guard<std::mutex> lock(g_psn_mutex);
-    auto it = g_web_reqs.find(req_id);
-    if (it == g_web_reqs.end()) {
+    try {
+        std::lock_guard<std::recursive_mutex> lock(g_psn_mutex);
+        auto it = g_web_reqs.find(req_id);
+        if (it == g_web_reqs.end()) {
+            return 0;
+        }
+        size_t avail = (it->second.read_offset < it->second.response_body.size())
+                           ? (it->second.response_body.size() - it->second.read_offset)
+                           : 0;
+        size_t n = avail < size ? avail : size;
+        if (n > 0 && IsWritablePtr(reinterpret_cast<uint64_t>(buf), n)) {
+            std::memcpy(buf, it->second.response_body.data() + it->second.read_offset, n);
+            it->second.read_offset += n;
+        }
+        return static_cast<int32_t>(n);
+    } catch (...) {
         return 0;
     }
-    size_t avail = (it->second.read_offset < it->second.response_body.size())
-                       ? (it->second.response_body.size() - it->second.read_offset)
-                       : 0;
-    size_t n = avail < size ? avail : size;
-    if (n > 0 && IsWritablePtr(reinterpret_cast<uint64_t>(buf), n)) {
-        std::memcpy(buf, it->second.response_body.data() + it->second.read_offset, n);
-        it->second.read_offset += n;
-    }
-    return static_cast<int32_t>(n);
 }
 
 int32_t __cdecl DirectWebApi2DeleteRequest(int64_t req_id) {
-    std::lock_guard<std::mutex> lock(g_psn_mutex);
-    g_web_reqs.erase(req_id);
-    return 0;
+    try {
+        std::lock_guard<std::recursive_mutex> lock(g_psn_mutex);
+        g_web_reqs.erase(req_id);
+        return 0;
+    } catch (...) {
+        return 0;
+    }
 }
 
 // ============================================================================
@@ -322,6 +346,8 @@ enum class HandlerKind : uint8_t {
     NpGetOnlineId,
     NpGetAccountCountryA,
     NpGetAccountAge,
+    NpGetAccountLanguage2,
+    UdsWriteOutHandle,
     SigninInit,
     SigninOpen,
     SigninStatus,
@@ -368,6 +394,11 @@ HandlerKind ClassifyExport(const char* name, int& out_log_limit) {
     if (std::strcmp(name, "sceNpGetOnlineId") == 0) return HandlerKind::NpGetOnlineId;
     if (std::strcmp(name, "sceNpGetAccountCountryA") == 0) return HandlerKind::NpGetAccountCountryA;
     if (std::strcmp(name, "sceNpGetAccountAge") == 0) return HandlerKind::NpGetAccountAge;
+    if (std::strcmp(name, "sceNpGetAccountLanguage2") == 0) return HandlerKind::NpGetAccountLanguage2;
+    if (std::strcmp(name, "sceNpUniversalDataSystemCreateContext") == 0 ||
+        std::strcmp(name, "sceNpUniversalDataSystemCreateHandle") == 0) {
+        return HandlerKind::UdsWriteOutHandle;
+    }
 
     if (std::strcmp(name, "sceSigninDialogInitialize") == 0) return HandlerKind::SigninInit;
     if (std::strcmp(name, "sceSigninDialogOpen") == 0) return HandlerKind::SigninOpen;
@@ -427,6 +458,7 @@ HandlerKind ClassifyExport(const char* name, int& out_log_limit) {
 }
 
 int64_t DispatchPsPcCall(size_t slot_idx, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4) {
+    try {
     ExportSlot& slot = g_slots[slot_idx];
     const int call_num = slot.call_count.fetch_add(1) + 1;
     int64_t ret = 0;
@@ -510,7 +542,7 @@ int64_t DispatchPsPcCall(size_t slot_idx, uint64_t a1, uint64_t a2, uint64_t a3,
                 std::memset(out, 0, 20);
                 std::string name;
                 {
-                    std::lock_guard<std::mutex> lock(g_psn_mutex);
+                    std::lock_guard<std::recursive_mutex> lock(g_psn_mutex);
                     name = g_cfg.local_player_name;
                 }
                 if (name.empty()) name = g_cfg.is_host ? "HostP1" : "GuestP2";
@@ -533,6 +565,20 @@ int64_t DispatchPsPcCall(size_t slot_idx, uint64_t a1, uint64_t a2, uint64_t a3,
         case HandlerKind::NpGetAccountAge: {
             if (IsWritablePtr(a2, sizeof(int32_t))) {
                 *reinterpret_cast<int32_t*>(a2) = 25;
+            }
+            ret = 0;
+            break;
+        }
+        case HandlerKind::NpGetAccountLanguage2: {
+            if (IsWritablePtr(a3, 6)) {
+                std::memcpy(reinterpret_cast<void*>(a3), "en-US", 6);
+            }
+            ret = 0;
+            break;
+        }
+        case HandlerKind::UdsWriteOutHandle: {
+            if (IsWritablePtr(a1, sizeof(int32_t))) {
+                *reinterpret_cast<int32_t*>(a1) = static_cast<int32_t>(g_next_handle.fetch_add(1));
             }
             ret = 0;
             break;
@@ -603,6 +649,9 @@ int64_t DispatchPsPcCall(size_t slot_idx, uint64_t a1, uint64_t a2, uint64_t a3,
                      call_num);
     }
     return ret;
+    } catch (...) {
+        return 0;
+    }
 }
 
 using FnThunk = int64_t(__cdecl*)(uint64_t, uint64_t, uint64_t, uint64_t);
@@ -742,7 +791,7 @@ HINTERNET WINAPI HookWinHttpConnect(HINTERNET session, LPCWSTR server_name, INTE
         std::string host = WideToUtf8(server_name);
         bool psn = IsPsnHost(host);
         {
-            std::lock_guard<std::mutex> lock(g_psn_mutex);
+            std::lock_guard<std::recursive_mutex> lock(g_psn_mutex);
             g_conns[h] = VirtualConnection{host, port, psn};
         }
         if (psn) {
@@ -764,7 +813,7 @@ HINTERNET WINAPI HookWinHttpOpenRequest(
     if (h) {
         std::string method = verb ? WideToUtf8(verb) : "GET";
         std::string path = object_name ? WideToUtf8(object_name) : "/";
-        std::lock_guard<std::mutex> lock(g_psn_mutex);
+        std::lock_guard<std::recursive_mutex> lock(g_psn_mutex);
         auto it = g_conns.find(connect);
         std::string host = (it != g_conns.end()) ? it->second.host : "";
         bool psn = (it != g_conns.end() && it->second.is_psn) || IsPsnPath(path);
@@ -789,11 +838,11 @@ BOOL WINAPI HookWinHttpSendRequest(
     std::string signal_json;
     bool intercepted = false;
     {
-        std::lock_guard<std::mutex> lock(g_psn_mutex);
+        std::lock_guard<std::recursive_mutex> lock(g_psn_mutex);
         auto it = g_reqs.find(request);
         if (g_cfg.enabled && g_cfg.block_official_http && it != g_reqs.end() && it->second.is_psn) {
             intercepted = true;
-            it->second.response_body = BuildSyntheticPsnJson(it->second.path);
+            it->second.response_body = BuildSyntheticPsnJsonLocked(it->second.path);
             it->second.read_offset = 0;
             it->second.response_ready = true;
             signal_json = "{\"type\":\"psn_http\",\"method\":\"" + it->second.method +
@@ -816,7 +865,7 @@ BOOL WINAPI HookWinHttpSendRequest(
 
 BOOL WINAPI HookWinHttpReceiveResponse(HINTERNET request, LPVOID reserved) {
     {
-        std::lock_guard<std::mutex> lock(g_psn_mutex);
+        std::lock_guard<std::recursive_mutex> lock(g_psn_mutex);
         auto it = g_reqs.find(request);
         if (it != g_reqs.end() && it->second.response_ready) {
             return TRUE;
@@ -833,7 +882,7 @@ BOOL WINAPI HookWinHttpQueryHeaders(
     LPDWORD buffer_len,
     LPDWORD index) {
     {
-        std::lock_guard<std::mutex> lock(g_psn_mutex);
+        std::lock_guard<std::recursive_mutex> lock(g_psn_mutex);
         auto it = g_reqs.find(request);
         if (it != g_reqs.end() && it->second.response_ready) {
             DWORD base_info = info_level & 0xFFFFu;
@@ -885,7 +934,7 @@ BOOL WINAPI HookWinHttpReadData(
     DWORD bytes_to_read,
     LPDWORD bytes_read) {
     {
-        std::lock_guard<std::mutex> lock(g_psn_mutex);
+        std::lock_guard<std::recursive_mutex> lock(g_psn_mutex);
         auto it = g_reqs.find(request);
         if (it != g_reqs.end() && it->second.response_ready) {
             size_t avail = (it->second.read_offset < it->second.response_body.size())
@@ -905,7 +954,7 @@ BOOL WINAPI HookWinHttpReadData(
 
 BOOL WINAPI HookWinHttpCloseHandle(HINTERNET handle) {
     {
-        std::lock_guard<std::mutex> lock(g_psn_mutex);
+        std::lock_guard<std::recursive_mutex> lock(g_psn_mutex);
         g_reqs.erase(handle);
         g_conns.erase(handle);
     }
@@ -946,12 +995,12 @@ bool InstallPsnBridgeHooks(HMODULE target_module, const PsnBridgeConfig& cfg) {
 }
 
 void SetPsnSignalSender(PsnSignalSendFn fn) {
-    std::lock_guard<std::mutex> lock(g_psn_mutex);
+    std::lock_guard<std::recursive_mutex> lock(g_psn_mutex);
     g_signal_sender = std::move(fn);
 }
 
 void SetPsnSessionIdentity(bool is_host, const std::string& local_name, const std::string& peer_name) {
-    std::lock_guard<std::mutex> lock(g_psn_mutex);
+    std::lock_guard<std::recursive_mutex> lock(g_psn_mutex);
     g_cfg.is_host = is_host;
     if (!local_name.empty()) g_cfg.local_player_name = local_name;
     g_peer_name = peer_name;
@@ -959,7 +1008,7 @@ void SetPsnSessionIdentity(bool is_host, const std::string& local_name, const st
 
 void OnRemotePsnSignalReceived(const std::string& json_signal) {
     {
-        std::lock_guard<std::mutex> lock(g_psn_mutex);
+        std::lock_guard<std::recursive_mutex> lock(g_psn_mutex);
         g_last_signals["last"] = json_signal;
     }
     GOT_LOG_INFO("psn-relay", "Remote PSN session signal received: %s", json_signal.c_str());
