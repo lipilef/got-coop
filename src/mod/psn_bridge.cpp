@@ -1,4 +1,5 @@
 #include "psn_bridge.h"
+#include "psn_session_store.h"
 #include "iat_hook.h"
 #include "../common/config.h"
 #include "../common/logger.h"
@@ -12,7 +13,9 @@
 #include <cwctype>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
+#include <vector>
 
 namespace gotcoop {
 
@@ -25,9 +28,9 @@ PsnBridgeConfig g_cfg{};
 PsnSignalSendFn g_signal_sender;
 std::recursive_mutex g_psn_mutex;
 bool g_installed = false;
-std::string g_peer_name;
-std::string g_virtual_session_id = "gotcoop-local-session-0001";
+PsnSessionStore g_store;
 std::unordered_map<std::string, std::string> g_last_signals;
+std::unordered_set<std::string> g_logged_http_connects;
 
 // PSPC SDK state machine
 std::atomic<int32_t> g_signin_status{0}; // 0=NONE, 1=INITIALIZED, 2=RUNNING, 3=FINISHED
@@ -38,6 +41,34 @@ using FnNpStateCallbackA = void(__cdecl*)(int32_t user_id, int32_t state, void* 
 std::atomic<uintptr_t> g_state_cb_addr{0};
 std::atomic<uintptr_t> g_state_cb_userdata{0};
 std::atomic<bool> g_state_cb_fired{false};
+
+// Verified 14-arg x64 ABI for SceNpWebApi2PushEventCallback at GhostOfTsushima.exe+0x545140
+// (pDataType is arg 9 -> caller [rsp+0x40] -> callee [rsp+0x70] after push rbx; sub rsp, 0x20).
+using FnWebApi2PushEventCb = void(__cdecl*)(
+    int32_t user_ctx_id,
+    int32_t cb_id,
+    const char* np_service_name,
+    uint32_t np_service_label,
+    const void* to_addr,
+    const void* to_online_id,
+    const void* from_addr,
+    const void* from_online_id,
+    const char* data_type,
+    const char* data,
+    size_t data_len,
+    const void* extd_data,
+    size_t extd_data_num,
+    void* user_arg);
+
+struct PushEventCallbackEntry {
+    int32_t user_ctx_id = 0;
+    int32_t cb_id = 0;
+    uintptr_t cb_addr = 0;
+    void* userdata = nullptr;
+};
+
+std::vector<PushEventCallbackEntry> g_push_callbacks;
+std::vector<std::string> g_pending_push_events;
 
 struct VirtualWebApiRequest {
     std::string api_group;
@@ -98,11 +129,13 @@ FnWinHttpReadData g_orig_WinHttpReadData = nullptr;
 FnWinHttpCloseHandle g_orig_WinHttpCloseHandle = nullptr;
 
 int32_t LocalUserId() {
-    return g_cfg.is_host ? 0x10000001 : 0x10000002;
+    std::lock_guard<std::recursive_mutex> lock(g_psn_mutex);
+    return g_store.LocalUserId();
 }
 
 uint64_t LocalAccountId() {
-    return g_cfg.is_host ? 0x1000000000000001ULL : 0x1000000000000002ULL;
+    std::lock_guard<std::recursive_mutex> lock(g_psn_mutex);
+    return g_store.LocalAccountId();
 }
 
 std::string ToLowerA(std::string s) {
@@ -166,48 +199,123 @@ std::string SafeReadCStr(const char* ptr, size_t max_len = 256) {
     return out;
 }
 
-// Caller MUST already hold g_psn_mutex.
-std::string BuildSyntheticPsnJsonLocked(const std::string& path) {
-    std::string l = ToLowerA(path);
-    const std::string& local_name = g_cfg.local_player_name;
-    const std::string& peer_name = g_peer_name;
+std::string SafeReadBytesAsString(const void* ptr, size_t len, size_t max_len = 4096) {
+    if (!ptr || len == 0) return {};
+    const uint64_t addr = reinterpret_cast<uint64_t>(ptr);
+    const size_t limit = len < max_len ? len : max_len;
+    std::string out;
+    out.reserve(limit);
+    const auto* bytes = static_cast<const char*>(ptr);
+    for (size_t i = 0; i < limit; ++i) {
+        if (!IsReadablePtr(addr + i, 1)) break;
+        out.push_back(bytes[i]);
+    }
+    return out;
+}
 
-    if (l.find("communication/restriction") != std::string::npos ||
-        l.find("communicationrestriction") != std::string::npos) {
-        return "{\"restriction\":false,\"restricted\":false,\"status\":\"allowed\"}";
+std::string MakeLogPreview(const std::string& s, size_t max_len = 256) {
+    std::string out;
+    size_t n = s.size() < max_len ? s.size() : max_len;
+    out.reserve(n);
+    for (size_t i = 0; i < n; ++i) {
+        unsigned char c = static_cast<unsigned char>(s[i]);
+        out.push_back((c >= 32 && c <= 126) ? static_cast<char>(c) : '.');
     }
-    if (l.find("playersessions") != std::string::npos || l.find("sessionmanager") != std::string::npos) {
-        std::string members = std::string("[{\"onlineId\":\"") + local_name +
-                              "\",\"accountId\":\"" + std::to_string(LocalAccountId()) +
-                              "\",\"platform\":\"PC\"}";
-        if (!peer_name.empty()) {
-            uint64_t peer_id = g_cfg.is_host ? 0x1000000000000002ULL : 0x1000000000000001ULL;
-            members += ",{\"onlineId\":\"" + peer_name +
-                       "\",\"accountId\":\"" + std::to_string(peer_id) +
-                       "\",\"platform\":\"PC\"}";
+    return out;
+}
+
+bool ShouldEmitDiagnosticWebApiSignal(const std::string& method, const std::string& path) {
+    if (ToLowerA(method) != "get") return true;
+    std::string l = ToLowerA(path);
+    return l.find("session") != std::string::npos ||
+           l.find("invite") != std::string::npos ||
+           l.find("join") != std::string::npos;
+}
+
+void DispatchPendingPushEvents() {
+    std::vector<std::string> events;
+    std::vector<PushEventCallbackEntry> callbacks;
+    {
+        std::lock_guard<std::recursive_mutex> lock(g_psn_mutex);
+        if (g_pending_push_events.empty() || g_push_callbacks.empty()) {
+            return;
         }
-        members += "]";
-        return "{\"sessionId\":\"" + g_virtual_session_id +
-               "\",\"nonPsnLeader\":{\"onlineId\":\"" + local_name +
-               "\"},\"players\":" + members + ",\"maxPlayers\":2,\"gotCoopEmulated\":true}";
+        events.swap(g_pending_push_events);
+        callbacks = g_push_callbacks;
     }
-    if (l.find("entitlement") != std::string::npos) {
-        return "{\"entitlements\":[],\"gotCoopEmulated\":true}";
+
+    // Invoke game callbacks strictly outside g_psn_mutex to prevent re-entrancy deadlocks.
+    alignas(16) uint8_t to_addr[64]{};
+    alignas(16) uint8_t to_online_id[32]{};
+    alignas(16) uint8_t from_addr[64]{};
+    alignas(16) uint8_t from_online_id[32]{};
+    const char empty_json[] = "{}";
+
+    for (const std::string& data_type : events) {
+        char data_type_buf[64]{};
+        size_t dt_len = data_type.size() < (sizeof(data_type_buf) - 1)
+                            ? data_type.size()
+                            : (sizeof(data_type_buf) - 1);
+        std::memcpy(data_type_buf, data_type.data(), dt_len);
+
+        for (const auto& entry : callbacks) {
+            if (!IsExecutablePtr(entry.cb_addr)) continue;
+            try {
+                auto cb = reinterpret_cast<FnWebApi2PushEventCb>(entry.cb_addr);
+                GOT_LOG_INFO("psn-push", "Dispatched push event '%s' to cb=0x%p (userCtx=%d, cbId=%d)",
+                             data_type_buf,
+                             reinterpret_cast<void*>(entry.cb_addr),
+                             entry.user_ctx_id,
+                             entry.cb_id);
+                cb(entry.user_ctx_id,
+                   entry.cb_id,
+                   "sessionManager",
+                   0,
+                   to_addr,
+                   to_online_id,
+                   from_addr,
+                   from_online_id,
+                   data_type_buf,
+                   empty_json,
+                   sizeof(empty_json) - 1,
+                   nullptr,
+                   0,
+                   entry.userdata);
+            } catch (...) {
+                GOT_LOG_ERROR("psn-push", "Exception while dispatching push event '%s' to cb=0x%p",
+                              data_type_buf, reinterpret_cast<void*>(entry.cb_addr));
+            }
+        }
     }
-    if (l.find("userprofile") != std::string::npos || l.find("profiles") != std::string::npos) {
-        return "{\"onlineId\":\"" + local_name +
-               "\",\"accountId\":\"" + std::to_string(LocalAccountId()) +
-               "\",\"gotCoopEmulated\":true}";
-    }
-    if (l.find("blocks") != std::string::npos) {
-        return "{\"blocks\":[],\"totalItemCount\":0}";
-    }
-    return "{\"status\":\"ok\",\"gotCoopEmulated\":true}";
 }
 
 // ============================================================================
 // Dedicated multi-arg handlers for WebApi2 functions taking > 4 arguments
 // ============================================================================
+
+int32_t __cdecl DirectWebApi2PushEventRegisterCallback(
+    int32_t user_ctx_id,
+    int32_t filter_id,
+    void* cb,
+    void* userdata) {
+    try {
+        int32_t cb_id = static_cast<int32_t>(g_next_handle.fetch_add(1));
+        {
+            std::lock_guard<std::recursive_mutex> lock(g_psn_mutex);
+            g_push_callbacks.push_back(PushEventCallbackEntry{
+                user_ctx_id,
+                cb_id,
+                reinterpret_cast<uintptr_t>(cb),
+                userdata});
+        }
+        GOT_LOG_INFO("psn-push", "Registered PushEvent callback(userCtx=%d, filter=%d, cb=0x%p, ud=0x%p) -> cbId=%d",
+                     user_ctx_id, filter_id, cb, userdata, cb_id);
+        return cb_id;
+    } catch (...) {
+        GOT_LOG_ERROR("psn-push", "Exception caught in DirectWebApi2PushEventRegisterCallback");
+        return -1;
+    }
+}
 
 int32_t __cdecl DirectWebApi2CreateRequest(
     int32_t user_ctx_id,
@@ -243,23 +351,33 @@ int32_t __cdecl DirectWebApi2SendRequest(
     size_t data_size,
     void* resp_info) {
     try {
+        std::string grp;
+        std::string mth;
         std::string pth;
+        std::string req_body = SafeReadBytesAsString(data, data_size, 4096);
         std::string body_resp;
-        PsnSignalSendFn sender_copy;
         std::string signal_json;
+        PsnSignalSendFn sender_copy;
 
         {
             std::lock_guard<std::recursive_mutex> lock(g_psn_mutex);
             auto it = g_web_reqs.find(req_id);
             if (it != g_web_reqs.end()) {
+                grp = it->second.api_group;
+                mth = it->second.method;
                 pth = it->second.path;
-                it->second.response_body = BuildSyntheticPsnJsonLocked(pth);
+                auto res = g_store.HandleRequest(mth, grp, pth, req_body);
+                it->second.response_body = res.response_json;
                 it->second.read_offset = 0;
                 body_resp = it->second.response_body;
-                signal_json = "{\"type\":\"webapi2\",\"grp\":\"" + it->second.api_group +
-                              "\",\"path\":\"" + pth + "\",\"method\":\"" +
-                              it->second.method + "\",\"len\":" +
-                              std::to_string(data_size) + "}";
+                if (!res.outbound_signal_json.empty()) {
+                    signal_json = res.outbound_signal_json;
+                } else if (ShouldEmitDiagnosticWebApiSignal(mth, pth)) {
+                    signal_json = "{\"type\":\"webapi2\",\"grp\":\"" + PsnSessionStore::JsonEscape(grp) +
+                                  "\",\"path\":\"" + PsnSessionStore::JsonEscape(pth) +
+                                  "\",\"method\":\"" + PsnSessionStore::JsonEscape(mth) +
+                                  "\",\"len\":" + std::to_string(data_size) + "}";
+                }
                 sender_copy = g_signal_sender;
             }
         }
@@ -273,11 +391,11 @@ int32_t __cdecl DirectWebApi2SendRequest(
             *static_cast<int32_t*>(resp_info) = 200;
         }
 
-        std::string preview = (data && data_size > 0)
-                                  ? SafeReadCStr(static_cast<const char*>(data), data_size < 160 ? data_size : 160)
-                                  : "";
-        GOT_LOG_INFO("psn-web", "SendRequest(reqId=%lld, path='%s', size=%zu, body='%s') -> 200 (%zu bytes)",
-                     static_cast<long long>(req_id), pth.c_str(), data_size, preview.c_str(), body_resp.size());
+        std::string req_preview = MakeLogPreview(req_body, 256);
+        std::string resp_preview = MakeLogPreview(body_resp, 256);
+        GOT_LOG_INFO("psn-web", "SendRequest(reqId=%lld, %s grp='%s' path='%s', req='%s') -> 200 (%zuB) resp='%s'",
+                     static_cast<long long>(req_id), mth.c_str(), grp.c_str(), pth.c_str(),
+                     req_preview.c_str(), body_resp.size(), resp_preview.c_str());
 
         if (sender_copy && !signal_json.empty()) {
             sender_copy(signal_json);
@@ -519,6 +637,7 @@ int64_t DispatchPsPcCall(size_t slot_idx, uint64_t a1, uint64_t a2, uint64_t a3,
                     cb(LocalUserId(), 2 /* SCE_NP_STATE_SIGNED_IN */, ud);
                 }
             }
+            DispatchPendingPushEvents();
             ret = 0;
             break;
         }
@@ -686,6 +805,10 @@ FARPROC ResolveOrAllocatePsPcThunk(const char* proc_name) {
     if (std::strcmp(proc_name, "sceNpWebApi2DeleteRequest") == 0) {
         return reinterpret_cast<FARPROC>(&DirectWebApi2DeleteRequest);
     }
+    if (std::strcmp(proc_name, "sceNpWebApi2PushEventRegisterCallback") == 0 ||
+        std::strcmp(proc_name, "sceNpWebApi2PushEventRegisterPushContextCallback") == 0) {
+        return reinterpret_cast<FARPROC>(&DirectWebApi2PushEventRegisterCallback);
+    }
 
     std::lock_guard<std::mutex> lock(g_slot_mutex);
     auto it = g_slot_by_name.find(proc_name);
@@ -727,6 +850,30 @@ bool IsPsnPath(const std::string& path) {
            l.find("userprofile") != std::string::npos ||
            l.find("entitlement") != std::string::npos ||
            l.find("np:") != std::string::npos;
+}
+
+bool IsPublicStaticConfigRequest(const std::string& host, const std::string& path) {
+    std::string lh = ToLowerA(host);
+    std::string lp = ToLowerA(path);
+    return lp.find("ghostconfig") != std::string::npos ||
+           (lp.find(".data") != std::string::npos && lh.find("ghostoftsushima.com") != std::string::npos) ||
+           lh.find("devconfig.ww2.nixxes.com") != std::string::npos;
+}
+
+bool IsLocalEmulatedHttp(const std::string& host, const std::string& path) {
+    if (IsPublicStaticConfigRequest(host, path)) {
+        return false;
+    }
+    if (IsPsnHost(host) || IsPsnPath(path)) {
+        return true;
+    }
+    std::string lp = ToLowerA(path);
+    return lp.find("/v1/authorize") != std::string::npos ||
+           lp.find("/v1/session") != std::string::npos ||
+           lp.find("/v1/sessions") != std::string::npos ||
+           lp.find("/v1/join") != std::string::npos ||
+           lp.find("/v1/invites") != std::string::npos ||
+           lp.find("/events/invites") != std::string::npos;
 }
 
 bool IsPsPcSdkPathA(LPCSTR path) {
@@ -790,12 +937,15 @@ HINTERNET WINAPI HookWinHttpConnect(HINTERNET session, LPCWSTR server_name, INTE
     if (h && server_name) {
         std::string host = WideToUtf8(server_name);
         bool psn = IsPsnHost(host);
+        std::string key = ToLowerA(host) + ":" + std::to_string(port);
+        bool should_log = false;
         {
             std::lock_guard<std::recursive_mutex> lock(g_psn_mutex);
             g_conns[h] = VirtualConnection{host, port, psn};
+            should_log = g_logged_http_connects.insert(key).second;
         }
-        if (psn) {
-            GOT_LOG_INFO("psn-http", "Tracked PSN host connect: %s:%u", host.c_str(), static_cast<unsigned>(port));
+        if (should_log) {
+            GOT_LOG_INFO("winhttp", "Connect: %s:%u (psn=%d)", host.c_str(), static_cast<unsigned>(port), psn ? 1 : 0);
         }
     }
     return h;
@@ -813,15 +963,17 @@ HINTERNET WINAPI HookWinHttpOpenRequest(
     if (h) {
         std::string method = verb ? WideToUtf8(verb) : "GET";
         std::string path = object_name ? WideToUtf8(object_name) : "/";
-        std::lock_guard<std::recursive_mutex> lock(g_psn_mutex);
-        auto it = g_conns.find(connect);
-        std::string host = (it != g_conns.end()) ? it->second.host : "";
-        bool psn = (it != g_conns.end() && it->second.is_psn) || IsPsnPath(path);
-        g_reqs[h] = VirtualRequest{host, method, path, psn, false, "", 0};
-        if (psn) {
-            GOT_LOG_INFO("psn-http", "Intercepted PSN request: %s https://%s%s",
-                         method.c_str(), host.c_str(), path.c_str());
+        std::string host;
+        bool emulated = false;
+        {
+            std::lock_guard<std::recursive_mutex> lock(g_psn_mutex);
+            auto it = g_conns.find(connect);
+            host = (it != g_conns.end()) ? it->second.host : "";
+            emulated = IsLocalEmulatedHttp(host, path);
+            g_reqs[h] = VirtualRequest{host, method, path, emulated, false, "", 0};
         }
+        GOT_LOG_INFO("winhttp", "OpenRequest: %s https://%s%s (emulated=%d)",
+                     method.c_str(), host.c_str(), path.c_str(), emulated ? 1 : 0);
     }
     return h;
 }
@@ -836,26 +988,43 @@ BOOL WINAPI HookWinHttpSendRequest(
     DWORD_PTR context) {
     PsnSignalSendFn sender_copy;
     std::string signal_json;
+    std::string method;
+    std::string host;
+    std::string path;
+    std::string req_body = SafeReadBytesAsString(optional, optional_len, 4096);
+    std::string resp_body;
     bool intercepted = false;
     {
         std::lock_guard<std::recursive_mutex> lock(g_psn_mutex);
         auto it = g_reqs.find(request);
         if (g_cfg.enabled && g_cfg.block_official_http && it != g_reqs.end() && it->second.is_psn) {
             intercepted = true;
-            it->second.response_body = BuildSyntheticPsnJsonLocked(it->second.path);
+            method = it->second.method;
+            host = it->second.host;
+            path = it->second.path;
+            auto res = g_store.HandleRequest(method, "winhttp", path, req_body);
+            it->second.response_body = res.response_json;
             it->second.read_offset = 0;
             it->second.response_ready = true;
-            signal_json = "{\"type\":\"psn_http\",\"method\":\"" + it->second.method +
-                          "\",\"path\":\"" + it->second.path + "\",\"bodyLen\":" +
-                          std::to_string(optional_len) + "}";
+            resp_body = it->second.response_body;
+            if (!res.outbound_signal_json.empty()) {
+                signal_json = res.outbound_signal_json;
+            } else if (ShouldEmitDiagnosticWebApiSignal(method, path)) {
+                signal_json = "{\"type\":\"psn_http\",\"method\":\"" + PsnSessionStore::JsonEscape(method) +
+                              "\",\"path\":\"" + PsnSessionStore::JsonEscape(path) +
+                              "\",\"bodyLen\":" + std::to_string(optional_len) + "}";
+            }
             sender_copy = g_signal_sender;
-            GOT_LOG_INFO("psn-http", "Blocked outbound Sony call -> synthesized local JSON (%zu bytes) for %s",
-                         it->second.response_body.size(), it->second.path.c_str());
         }
     }
 
     if (intercepted) {
-        if (sender_copy) {
+        GOT_LOG_INFO("winhttp", "Emulated %s https://%s%s req='%s' -> 200 (%zuB) resp='%s'",
+                     method.c_str(), host.c_str(), path.c_str(),
+                     MakeLogPreview(req_body, 256).c_str(),
+                     resp_body.size(),
+                     MakeLogPreview(resp_body, 256).c_str());
+        if (sender_copy && !signal_json.empty()) {
             sender_copy(signal_json);
         }
         return TRUE;
@@ -967,6 +1136,10 @@ bool InstallPsnBridgeHooks(HMODULE target_module, const PsnBridgeConfig& cfg) {
     if (g_installed) return true;
     if (!target_module) return false;
     g_cfg = cfg;
+    {
+        std::lock_guard<std::recursive_mutex> lock(g_psn_mutex);
+        g_store.Configure(cfg.is_host, cfg.local_player_name);
+    }
     if (!g_cfg.enabled) {
         GOT_LOG_INFO("psn", "PSN local bridge disabled in config");
         return false;
@@ -1003,15 +1176,28 @@ void SetPsnSessionIdentity(bool is_host, const std::string& local_name, const st
     std::lock_guard<std::recursive_mutex> lock(g_psn_mutex);
     g_cfg.is_host = is_host;
     if (!local_name.empty()) g_cfg.local_player_name = local_name;
-    g_peer_name = peer_name;
+    g_store.Configure(is_host, local_name, peer_name);
+}
+
+std::string BuildLocalPsnIdentitySignal() {
+    std::lock_guard<std::recursive_mutex> lock(g_psn_mutex);
+    return g_store.BuildPeerIdentitySignal();
 }
 
 void OnRemotePsnSignalReceived(const std::string& json_signal) {
+    size_t queued_count = 0;
     {
         std::lock_guard<std::recursive_mutex> lock(g_psn_mutex);
         g_last_signals["last"] = json_signal;
+        std::vector<std::string> push_events;
+        g_store.ApplyRemoteSignal(json_signal, push_events);
+        queued_count = push_events.size();
+        for (auto& ev : push_events) {
+            g_pending_push_events.push_back(std::move(ev));
+        }
     }
-    GOT_LOG_INFO("psn-relay", "Remote PSN session signal received: %s", json_signal.c_str());
+    GOT_LOG_INFO("psn-relay", "Remote PSN signal received (queuedPush=%zu): %s",
+                 queued_count, json_signal.c_str());
 }
 
 } // namespace gotcoop

@@ -119,9 +119,18 @@ void SessionManager::HandleIncomingPacket(const PacketHeader& hdr, const uint8_t
     auto ptype = static_cast<PacketType>(hdr.type);
     if (ptype == PacketType::Hello && cfg_.role == Role::Host) {
         SendGameplayRules();
+        // cmd_mutex_ is already held by ServiceLoop(); send directly to avoid recursive lock.
+        std::string id_sig = BuildLocalPsnIdentitySignal();
+        if (!id_sig.empty()) {
+            transport_.Send(PacketType::PsnSessionSignal, id_sig.data(), id_sig.size(), true);
+        }
         rules_synced_.store(true);
     } else if (ptype == PacketType::HelloAck && cfg_.role == Role::Guest) {
         GOT_LOG_INFO("session", "Joined Host session — awaiting gameplay rules sync");
+        std::string id_sig = BuildLocalPsnIdentitySignal();
+        if (!id_sig.empty()) {
+            transport_.Send(PacketType::PsnSessionSignal, id_sig.data(), id_sig.size(), true);
+        }
     } else if (ptype == PacketType::GameplayConfigSync && hdr.payload_size == sizeof(GameplayRulesPayload)) {
         GameplayRulesPayload rules{};
         std::memcpy(&rules, payload, sizeof(rules));

@@ -27,6 +27,7 @@ $NetSrc = @(
 $ModSrc = @(
     "$Root\src\mod\iat_hook.cpp",
     "$Root\src\mod\save_redirect.cpp",
+    "$Root\src\mod\psn_session_store.cpp",
     "$Root\src\mod\psn_bridge.cpp",
     "$Root\src\mod\steam_ticket_fix.cpp",
     "$Root\src\mod\legends_probe.cpp",
@@ -41,6 +42,7 @@ $TestSrc = @(
     "$Root\tests\test_core.cpp",
     "$Root\src\mod\iat_hook.cpp",
     "$Root\src\mod\save_redirect.cpp",
+    "$Root\src\mod\psn_session_store.cpp",
     "$Root\src\mod\steam_ticket_fix.cpp"
 )
 $LiveDualSrc = @(

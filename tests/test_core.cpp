@@ -1,6 +1,7 @@
 #include "../src/common/config.h"
 #include "../src/common/protocol.h"
 #include "../src/mod/iat_hook.h"
+#include "../src/mod/psn_session_store.h"
 #include "../src/mod/save_redirect.h"
 #include "../src/mod/steam_ticket_fix.h"
 #include "../src/net/udp_transport.h"
@@ -257,6 +258,101 @@ void TestUdpLoopbackSession() {
     host.Close();
 }
 
+void TestPsnSessionStore() {
+    std::printf("[Suite] PSN virtual friends, presence, session & invite store\n");
+    gotcoop::PsnSessionStore host;
+    gotcoop::PsnSessionStore guest;
+    host.Configure(true, "AliceHost", "");
+    guest.Configure(false, "BobGuest", "");
+
+    // 1. Friends list returns peer decimal accountId and totalItemCount:1
+    const std::string host_id_str = std::to_string(gotcoop::PsnSessionStore::kHostAccountId);
+    const std::string guest_id_str = std::to_string(gotcoop::PsnSessionStore::kGuestAccountId);
+    auto friends_res = host.HandleRequest("GET", "userProfile", "/v1/users/me/friends?limit=100&offset=0", "");
+    Check(friends_res.response_json == "{\"friends\":[\"" + guest_id_str + "\"],\"totalItemCount\":1}",
+          "friends JSON matches exact Sony schema");
+
+    // 2. peer_identity signal updates peer name and queues friendlist + presence push events
+    std::vector<std::string> push_events;
+    host.ApplyRemoteSignal(guest.BuildPeerIdentitySignal(), push_events);
+    Check(host.PeerName() == "BobGuest", "peer_identity updates Host's peer name");
+    Check(host.IsPeerConnected(), "peer_identity marks peer connected");
+    Check(push_events.size() == 2 &&
+              push_events[0] == "np:service:friendlist:friend" &&
+              push_events[1] == "np:service:presence2:onlineStatus",
+          "peer_identity queues friendlist and onlineStatus push events");
+
+    push_events.clear();
+    guest.ApplyRemoteSignal(host.BuildPeerIdentitySignal(), push_events);
+    Check(guest.PeerName() == "AliceHost", "peer_identity updates Guest's peer name");
+
+    // 3. Profiles JSON handles single and comma-separated (including %2C) accountIds in order
+    auto prof_single = host.HandleRequest("GET", "userProfile", "/v1/users/profiles?accountIds=" + guest_id_str, "");
+    Check(prof_single.response_json == "{\"profiles\":[{\"onlineId\":\"BobGuest\"}]}",
+          "profiles JSON resolves single peer onlineId");
+    auto prof_multi = host.HandleRequest(
+        "GET", "userProfile",
+        "/v1/users/profiles?accountIds=" + host_id_str + "%2C" + guest_id_str, "");
+    Check(prof_multi.response_json ==
+              "{\"profiles\":[{\"onlineId\":\"AliceHost\"},{\"onlineId\":\"BobGuest\"}]}",
+          "profiles JSON resolves %2C-separated accountIds in order");
+
+    // 4. BasicPresences JSON emits onlineStatus string and boolean inContext:true
+    auto pres_res = host.HandleRequest(
+        "GET", "userProfile",
+        "/v1/users/basicPresences?accountIds=" + guest_id_str + "," + host_id_str, "");
+    Check(pres_res.response_json ==
+              "{\"basicPresences\":[{\"onlineStatus\":\"online\",\"inContext\":true},"
+              "{\"onlineStatus\":\"online\",\"inContext\":true}]}",
+          "basicPresences JSON uses boolean inContext:true for each ID");
+
+    // 5. cpwebmgr /v1/authorize returns token, iat, exp
+    auto auth_res = host.HandleRequest("POST", "winhttp", "/v1/authorize?env=prod", "{}");
+    Check(auth_res.response_json.find("\"token\":\"gotcoop.local.session.token\"") != std::string::npos &&
+              auth_res.response_json.find("\"iat\":") != std::string::npos &&
+              auth_res.response_json.find("\"exp\":") != std::string::npos,
+          "/v1/authorize returns token, iat, and exp");
+
+    // 6. Session create + customData1 sync from Host to Guest (sessionId len <= 36)
+    const std::string custom_sid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    Check(custom_sid.size() == 36, "test sessionId is 36 chars");
+    auto sess_res = host.HandleRequest(
+        "POST", "sessionManager", "/v1/session",
+        "{\"sessionid\":\"" + custom_sid + "\",\"customData1\":\"BASE64_LOBBY_STATE\"}");
+    Check(sess_res.response_json.find("\"sessionId\":\"" + custom_sid + "\"") != std::string::npos &&
+              sess_res.response_json.find("\"customData1\":\"BASE64_LOBBY_STATE\"") != std::string::npos &&
+              !sess_res.outbound_signal_json.empty(),
+          "POST /v1/session returns playerSessions and emits session_sync signal");
+
+    push_events.clear();
+    guest.ApplyRemoteSignal(sess_res.outbound_signal_json, push_events);
+    Check(guest.SessionId() == custom_sid && guest.SessionId().size() <= 36,
+          "Guest adopts synced sessionId (len <= 36)");
+    Check(guest.CustomData1() == "BASE64_LOBBY_STATE", "Guest adopts synced customData1");
+    Check(push_events.size() == 2 &&
+              push_events[0] == "psn:sessionManager:playerSession:created" &&
+              push_events[1] == "psn:sessionManager:ps:customData1:updated",
+          "session_sync queues playerSession and customData1 push events");
+
+    // 7. POST /v1/invites on Host -> ApplyRemoteSignal on Guest -> GET /v1/invites on Guest
+    auto inv_post = host.HandleRequest(
+        "POST", "winhttp", "/v1/invites",
+        "{\"sessionid\":\"" + custom_sid + "\"}");
+    Check(!inv_post.outbound_signal_json.empty(), "POST /v1/invites emits outbound invite signal");
+
+    push_events.clear();
+    guest.ApplyRemoteSignal(inv_post.outbound_signal_json, push_events);
+    Check(push_events.size() == 1 &&
+              push_events[0] == "psn:sessionManager:ps:invitations:created",
+          "invite signal queues invitations:created push event");
+
+    auto inv_get = guest.HandleRequest("GET", "winhttp", "/v1/invites?userid=1", "");
+    Check(inv_get.response_json ==
+              "{\"invites\":[{\"sessionid\":\"" + custom_sid +
+              "\",\"from\":{\"online_id\":\"AliceHost\"}}]}",
+          "Guest GET /v1/invites returns synced invite with exact cpwebmgr schema");
+}
+
 } // namespace
 
 int main() {
@@ -267,6 +363,7 @@ int main() {
     TestPatternScanner();
     TestIatHookRoundtrip();
     TestSteamTicketCrashPatch();
+    TestPsnSessionStore();
     TestUdpLoopbackSession();
 
     if (g_failures == 0) {

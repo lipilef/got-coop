@@ -28,6 +28,7 @@ bool InstallPsnBridgeHooks(HMODULE target_module, const PsnBridgeConfig& cfg);
 
 void SetPsnSignalSender(PsnSignalSendFn fn);
 void SetPsnSessionIdentity(bool is_host, const std::string& local_name, const std::string& peer_name);
+std::string BuildLocalPsnIdentitySignal();
 
 // Called when a PsnSessionSignal packet arrives from the remote co-op peer.
 void OnRemotePsnSignalReceived(const std::string& json_signal);
