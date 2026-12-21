@@ -235,7 +235,7 @@ void BuildUi(HWND hwnd) {
     y += 34;
 
     // Group: Sessão & Rede
-    MakeCtrl(L"BUTTON", L"Sessão & Transporte (Híbrido: IP Direto UDP + Steam P2P)", BS_GROUPBOX, 14, y, 750, 134, 0, g_ui_font);
+    MakeCtrl(L"BUTTON", L"Sessão && Transporte (Híbrido: IP Direto UDP + Steam P2P)", BS_GROUPBOX, 14, y, 750, 134, 0, g_ui_font);
     int gy = y + 22;
     MakeCtrl(L"STATIC", L"Função:", 0, 28, gy + 2, 60, 18, 0, g_ui_font);
     g_radio_host = MakeCtrl(L"BUTTON", L"Host (Criar Sessão)", BS_AUTORADIOBUTTON | WS_GROUP, 92, gy, 155, 22, IDC_ROLE_HOST, g_ui_font);
@@ -264,7 +264,7 @@ void BuildUi(HWND hwnd) {
 
     y += 144;
     // Group: Regras & PSN
-    MakeCtrl(L"BUTTON", L"Regras Legends + Seamless & Proteção", BS_GROUPBOX, 14, y, 750, 74, 0, g_ui_font);
+    MakeCtrl(L"BUTTON", L"Regras Legends + Seamless && Proteção", BS_GROUPBOX, 14, y, 750, 74, 0, g_ui_font);
     int ry = y + 20;
     g_chk_no_ff = MakeCtrl(L"BUTTON", L"Sem Fogo Amigo", BS_AUTOCHECKBOX, 28, ry, 136, 20, IDC_CHK_NO_FF, g_ui_font);
     g_chk_revive = MakeCtrl(L"BUTTON", L"Revive (Legends)", BS_AUTOCHECKBOX, 174, ry, 136, 20, IDC_CHK_REVIVE, g_ui_font);

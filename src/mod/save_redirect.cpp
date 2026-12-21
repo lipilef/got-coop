@@ -17,7 +17,7 @@ std::atomic<int> g_logged_redirects{0};
 
 void LogRedirectedPath(const char* api, const std::wstring& original, const std::wstring& redirected) {
     int n = g_logged_redirects.fetch_add(1);
-    if (n < 12) {
+    if (n < 30) {
         GOT_LOG_INFO("save", "Redirected %s: '%s' -> '%s'",
                      api, WideToUtf8(original).c_str(), WideToUtf8(redirected).c_str());
     }
@@ -31,6 +31,11 @@ using FnDeleteFileW = BOOL(WINAPI*)(LPCWSTR);
 using FnMoveFileExW = BOOL(WINAPI*)(LPCWSTR, LPCWSTR, DWORD);
 using FnFindFirstFileW = HANDLE(WINAPI*)(LPCWSTR, LPWIN32_FIND_DATAW);
 using FnFindFirstFileExW = HANDLE(WINAPI*)(LPCWSTR, FINDEX_INFO_LEVELS, LPVOID, FINDEX_SEARCH_OPS, LPVOID, DWORD);
+using FnSHCreateDirectoryExW = int(WINAPI*)(HWND, LPCWSTR, const SECURITY_ATTRIBUTES*);
+using FnSHCreateDirectory = int(WINAPI*)(HWND, PCWSTR);
+using FnPathFileExistsW = BOOL(WINAPI*)(LPCWSTR);
+using FnWMkdir = int(__cdecl*)(const wchar_t*);
+using FnWRmdir = int(__cdecl*)(const wchar_t*);
 
 FnCreateFileW g_orig_CreateFileW = nullptr;
 FnCreateDirectoryW g_orig_CreateDirectoryW = nullptr;
@@ -40,6 +45,11 @@ FnDeleteFileW g_orig_DeleteFileW = nullptr;
 FnMoveFileExW g_orig_MoveFileExW = nullptr;
 FnFindFirstFileW g_orig_FindFirstFileW = nullptr;
 FnFindFirstFileExW g_orig_FindFirstFileExW = nullptr;
+FnSHCreateDirectoryExW g_orig_SHCreateDirectoryExW = nullptr;
+FnSHCreateDirectory g_orig_SHCreateDirectory = nullptr;
+FnPathFileExistsW g_orig_PathFileExistsW = nullptr;
+FnWMkdir g_orig_wmkdir = nullptr;
+FnWRmdir g_orig_wrmdir = nullptr;
 
 std::wstring ToLowerW(std::wstring s) {
     std::transform(s.begin(), s.end(), s.begin(), [](wchar_t c) {
@@ -48,15 +58,31 @@ std::wstring ToLowerW(std::wstring s) {
     return s;
 }
 
+std::wstring StripTrailingSeparators(std::wstring path) {
+    while (path.size() > 3 && (path.back() == L'\\' || path.back() == L'/')) {
+        path.pop_back();
+    }
+    return path;
+}
+
 void EnsureParentDirectories(const std::wstring& path) {
     if (!g_orig_CreateDirectoryW) return;
-    size_t pos = path.find_first_of(L"\\/", 3);
+    std::wstring trimmed = StripTrailingSeparators(path);
+    size_t last_sep = trimmed.find_last_of(L"\\/");
+    if (last_sep == std::wstring::npos || last_sep <= 2) {
+        return;
+    }
+    std::wstring parent = trimmed.substr(0, last_sep);
+    size_t pos = parent.find_first_of(L"\\/", 3);
     while (pos != std::wstring::npos) {
-        std::wstring partial = path.substr(0, pos);
+        std::wstring partial = parent.substr(0, pos);
         if (partial.size() > 2 && partial.back() != L':') {
             g_orig_CreateDirectoryW(partial.c_str(), nullptr);
         }
-        pos = path.find_first_of(L"\\/", pos + 1);
+        pos = parent.find_first_of(L"\\/", pos + 1);
+    }
+    if (parent.size() > 2 && parent.back() != L':') {
+        g_orig_CreateDirectoryW(parent.c_str(), nullptr);
     }
 }
 
@@ -85,9 +111,16 @@ BOOL WINAPI HookCreateDirectoryW(LPCWSTR path, LPSECURITY_ATTRIBUTES sa) {
     if (path) {
         std::wstring redir = RewriteSavePath(path, g_save_subdir);
         if (!redir.empty()) {
-            LogRedirectedPath("CreateDirectoryW", path, redir);
-            EnsureParentDirectories(redir);
-            return g_orig_CreateDirectoryW(redir.c_str(), sa);
+            std::wstring clean = StripTrailingSeparators(redir);
+            EnsureParentDirectories(clean);
+            BOOL ok = g_orig_CreateDirectoryW(clean.c_str(), sa);
+            DWORD err = ok ? 0 : GetLastError();
+            if (g_logged_redirects.load() < 30) {
+                GOT_LOG_INFO("save", "CreateDirectoryW '%s' -> ok=%d err=%lu",
+                             WideToUtf8(clean).c_str(), ok ? 1 : 0, err);
+                g_logged_redirects.fetch_add(1);
+            }
+            return ok;
         }
     }
     return g_orig_CreateDirectoryW(path, sa);
@@ -164,6 +197,83 @@ HANDLE WINAPI HookFindFirstFileExW(
     return g_orig_FindFirstFileExW(path, info_level, find_data, search_op, search_filter, additional_flags);
 }
 
+int WINAPI HookSHCreateDirectoryExW(HWND hwnd, LPCWSTR path, const SECURITY_ATTRIBUTES* sa) {
+    if (path) {
+        std::wstring redir = RewriteSavePath(path, g_save_subdir);
+        if (!redir.empty()) {
+            std::wstring clean = StripTrailingSeparators(redir);
+            EnsureParentDirectories(clean);
+            int rc = g_orig_SHCreateDirectoryExW(hwnd, clean.c_str(), sa);
+            if (g_logged_redirects.load() < 30) {
+                GOT_LOG_INFO("save", "SHCreateDirectoryExW '%s' -> rc=%d",
+                             WideToUtf8(clean).c_str(), rc);
+                g_logged_redirects.fetch_add(1);
+            }
+            return rc;
+        }
+    }
+    return g_orig_SHCreateDirectoryExW(hwnd, path, sa);
+}
+
+int WINAPI HookSHCreateDirectory(HWND hwnd, PCWSTR path) {
+    if (path) {
+        std::wstring redir = RewriteSavePath(path, g_save_subdir);
+        if (!redir.empty()) {
+            std::wstring clean = StripTrailingSeparators(redir);
+            EnsureParentDirectories(clean);
+            int rc = g_orig_SHCreateDirectory(hwnd, clean.c_str());
+            if (g_logged_redirects.load() < 30) {
+                GOT_LOG_INFO("save", "SHCreateDirectory(ORD#165) '%s' -> rc=%d",
+                             WideToUtf8(clean).c_str(), rc);
+                g_logged_redirects.fetch_add(1);
+            }
+            return rc;
+        }
+    }
+    return g_orig_SHCreateDirectory(hwnd, path);
+}
+
+BOOL WINAPI HookPathFileExistsW(LPCWSTR path) {
+    if (path) {
+        std::wstring redir = RewriteSavePath(path, g_save_subdir);
+        if (!redir.empty()) {
+            LogRedirectedPath("PathFileExistsW", path, redir);
+            return g_orig_PathFileExistsW(redir.c_str());
+        }
+    }
+    return g_orig_PathFileExistsW(path);
+}
+
+int __cdecl HookWMkdir(const wchar_t* path) {
+    if (path) {
+        std::wstring redir = RewriteSavePath(path, g_save_subdir);
+        if (!redir.empty()) {
+            std::wstring clean = StripTrailingSeparators(redir);
+            EnsureParentDirectories(clean);
+            int rc = g_orig_wmkdir(clean.c_str());
+            if (g_logged_redirects.load() < 30) {
+                GOT_LOG_INFO("save", "_wmkdir '%s' -> rc=%d",
+                             WideToUtf8(clean).c_str(), rc);
+                g_logged_redirects.fetch_add(1);
+            }
+            return rc;
+        }
+    }
+    return g_orig_wmkdir(path);
+}
+
+int __cdecl HookWRmdir(const wchar_t* path) {
+    if (path) {
+        std::wstring redir = RewriteSavePath(path, g_save_subdir);
+        if (!redir.empty()) {
+            std::wstring clean = StripTrailingSeparators(redir);
+            LogRedirectedPath("_wrmdir", path, clean);
+            return g_orig_wrmdir(clean.c_str());
+        }
+    }
+    return g_orig_wrmdir(path);
+}
+
 } // namespace
 
 std::wstring RewriteSavePath(const std::wstring& input, const std::wstring& subdir) {
@@ -208,18 +318,30 @@ bool InstallSaveRedirectHooks(HMODULE target_module, const std::wstring& save_su
     if (!target_module || save_subdir.empty()) return false;
     g_save_subdir = save_subdir;
 
-    int count = 0;
-    count += HookModuleImport(target_module, "KERNEL32.dll", "CreateFileW", &HookCreateFileW, reinterpret_cast<void**>(&g_orig_CreateFileW)) ? 1 : 0;
-    count += HookModuleImport(target_module, "KERNEL32.dll", "CreateDirectoryW", &HookCreateDirectoryW, reinterpret_cast<void**>(&g_orig_CreateDirectoryW)) ? 1 : 0;
-    count += HookModuleImport(target_module, "KERNEL32.dll", "GetFileAttributesW", &HookGetFileAttributesW, reinterpret_cast<void**>(&g_orig_GetFileAttributesW)) ? 1 : 0;
-    count += HookModuleImport(target_module, "KERNEL32.dll", "GetFileAttributesExW", &HookGetFileAttributesExW, reinterpret_cast<void**>(&g_orig_GetFileAttributesExW)) ? 1 : 0;
-    count += HookModuleImport(target_module, "KERNEL32.dll", "DeleteFileW", &HookDeleteFileW, reinterpret_cast<void**>(&g_orig_DeleteFileW)) ? 1 : 0;
-    count += HookModuleImport(target_module, "KERNEL32.dll", "MoveFileExW", &HookMoveFileExW, reinterpret_cast<void**>(&g_orig_MoveFileExW)) ? 1 : 0;
-    count += HookModuleImport(target_module, "KERNEL32.dll", "FindFirstFileW", &HookFindFirstFileW, reinterpret_cast<void**>(&g_orig_FindFirstFileW)) ? 1 : 0;
-    count += HookModuleImport(target_module, "KERNEL32.dll", "FindFirstFileExW", &HookFindFirstFileExW, reinterpret_cast<void**>(&g_orig_FindFirstFileExW)) ? 1 : 0;
+    int k32 = 0;
+    k32 += HookModuleImport(target_module, "KERNEL32.dll", "CreateFileW", &HookCreateFileW, reinterpret_cast<void**>(&g_orig_CreateFileW)) ? 1 : 0;
+    k32 += HookModuleImport(target_module, "KERNEL32.dll", "CreateDirectoryW", &HookCreateDirectoryW, reinterpret_cast<void**>(&g_orig_CreateDirectoryW)) ? 1 : 0;
+    k32 += HookModuleImport(target_module, "KERNEL32.dll", "GetFileAttributesW", &HookGetFileAttributesW, reinterpret_cast<void**>(&g_orig_GetFileAttributesW)) ? 1 : 0;
+    k32 += HookModuleImport(target_module, "KERNEL32.dll", "GetFileAttributesExW", &HookGetFileAttributesExW, reinterpret_cast<void**>(&g_orig_GetFileAttributesExW)) ? 1 : 0;
+    k32 += HookModuleImport(target_module, "KERNEL32.dll", "DeleteFileW", &HookDeleteFileW, reinterpret_cast<void**>(&g_orig_DeleteFileW)) ? 1 : 0;
+    k32 += HookModuleImport(target_module, "KERNEL32.dll", "MoveFileExW", &HookMoveFileExW, reinterpret_cast<void**>(&g_orig_MoveFileExW)) ? 1 : 0;
+    k32 += HookModuleImport(target_module, "KERNEL32.dll", "FindFirstFileW", &HookFindFirstFileW, reinterpret_cast<void**>(&g_orig_FindFirstFileW)) ? 1 : 0;
+    k32 += HookModuleImport(target_module, "KERNEL32.dll", "FindFirstFileExW", &HookFindFirstFileExW, reinterpret_cast<void**>(&g_orig_FindFirstFileExW)) ? 1 : 0;
 
-    g_installed = (count > 0);
-    GOT_LOG_INFO("save", "Save redirection hooks installed (%d/8) -> subdir '%s'", count, WideToUtf8(g_save_subdir).c_str());
+    int sh32 = 0;
+    sh32 += HookModuleImport(target_module, "SHELL32.dll", "SHCreateDirectoryExW", &HookSHCreateDirectoryExW, reinterpret_cast<void**>(&g_orig_SHCreateDirectoryExW)) ? 1 : 0;
+    sh32 += HookModuleImportByOrdinal(target_module, "SHELL32.dll", 165, &HookSHCreateDirectory, reinterpret_cast<void**>(&g_orig_SHCreateDirectory)) ? 1 : 0;
+
+    int shlw = 0;
+    shlw += HookModuleImport(target_module, "SHLWAPI.dll", "PathFileExistsW", &HookPathFileExistsW, reinterpret_cast<void**>(&g_orig_PathFileExistsW)) ? 1 : 0;
+
+    int crt = 0;
+    crt += HookModuleImport(target_module, "api-ms-win-crt-filesystem-l1-1-0.dll", "_wmkdir", &HookWMkdir, reinterpret_cast<void**>(&g_orig_wmkdir)) ? 1 : 0;
+    crt += HookModuleImport(target_module, "api-ms-win-crt-filesystem-l1-1-0.dll", "_wrmdir", &HookWRmdir, reinterpret_cast<void**>(&g_orig_wrmdir)) ? 1 : 0;
+
+    g_installed = (k32 + sh32 + shlw + crt > 0);
+    GOT_LOG_INFO("save", "Save redirection hooks installed (KERNEL32=%d, SHELL32=%d, SHLWAPI=%d, CRT=%d) -> subdir '%s'",
+                 k32, sh32, shlw, crt, WideToUtf8(g_save_subdir).c_str());
     return g_installed;
 }
 

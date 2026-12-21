@@ -108,6 +108,13 @@ void TestSavePathRedirect() {
     // Unrelated path ignored
     auto r4 = gotcoop::RewriteSavePath(L"C:\\Windows\\System32\\kernel32.dll", L"got-coop-saves");
     Check(r4.empty(), "ignores unrelated paths");
+
+    // Trailing backslash save folder (as passed by GhostOfTsushima.exe to CreateDirectoryW / SHCreateDirectoryExW)
+    auto r5 = gotcoop::RewriteSavePath(
+        L"C:\\Users\\Alice\\OneDrive\\Documentos\\Ghost of Tsushima DIRECTOR'S CUT\\76561198015040144\\",
+        L"got-coop-saves-host");
+    Check(r5 == L"C:\\Users\\Alice\\OneDrive\\Documentos\\Ghost of Tsushima DIRECTOR'S CUT\\got-coop-saves-host\\76561198015040144\\",
+          "redirects OneDrive save folder with trailing backslash");
 }
 
 void TestPatternScanner() {

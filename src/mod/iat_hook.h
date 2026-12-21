@@ -21,6 +21,14 @@ bool HookModuleImport(
     void* detour,
     void** original_out);
 
+// Patches an imported function pointer imported by ordinal (e.g. SHELL32 ORD#165 = SHCreateDirectory).
+bool HookModuleImportByOrdinal(
+    HMODULE module,
+    const char* dll_name,
+    uint16_t ordinal,
+    void* detour,
+    void** original_out);
+
 struct SectionRange {
     const uint8_t* start = nullptr;
     size_t size = 0;

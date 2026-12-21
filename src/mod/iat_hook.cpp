@@ -94,6 +94,63 @@ bool HookModuleImport(
     return false;
 }
 
+bool HookModuleImportByOrdinal(
+    HMODULE module,
+    const char* dll_name,
+    uint16_t ordinal,
+    void* detour,
+    void** original_out) {
+    if (!module || !dll_name || ordinal == 0 || !detour) {
+        return false;
+    }
+
+    auto* base = reinterpret_cast<uint8_t*>(module);
+    auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
+
+    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return false;
+
+    const auto& imp_dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (imp_dir.VirtualAddress == 0 || imp_dir.Size == 0) return false;
+
+    auto* desc = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(base + imp_dir.VirtualAddress);
+    for (; desc->Name != 0; ++desc) {
+        const char* cur_dll = reinterpret_cast<const char*>(base + desc->Name);
+        if (!StrEqualInsensitive(cur_dll, dll_name)) {
+            continue;
+        }
+        if (desc->OriginalFirstThunk == 0 || desc->FirstThunk == 0) {
+            continue;
+        }
+
+        auto* orig_thunk = reinterpret_cast<IMAGE_THUNK_DATA64*>(base + desc->OriginalFirstThunk);
+        auto* iat_thunk = reinterpret_cast<IMAGE_THUNK_DATA64*>(base + desc->FirstThunk);
+
+        for (; orig_thunk->u1.AddressOfData != 0; ++orig_thunk, ++iat_thunk) {
+            if (!IMAGE_SNAP_BY_ORDINAL64(orig_thunk->u1.Ordinal)) {
+                continue;
+            }
+            if (IMAGE_ORDINAL64(orig_thunk->u1.Ordinal) != ordinal) {
+                continue;
+            }
+
+            DWORD old_prot = 0;
+            if (!VirtualProtect(&iat_thunk->u1.Function, sizeof(void*), PAGE_READWRITE, &old_prot)) {
+                return false;
+            }
+            if (original_out != nullptr && *original_out == nullptr) {
+                *original_out = reinterpret_cast<void*>(iat_thunk->u1.Function);
+            }
+            iat_thunk->u1.Function = reinterpret_cast<ULONGLONG>(detour);
+            DWORD dummy = 0;
+            VirtualProtect(&iat_thunk->u1.Function, sizeof(void*), old_prot, &dummy);
+            return true;
+        }
+    }
+    return false;
+}
+
 bool GetModuleSection(HMODULE module, const char* section_name, SectionRange& out) {
     if (!module || !section_name) return false;
     auto* base = reinterpret_cast<const uint8_t*>(module);
