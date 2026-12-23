@@ -330,44 +330,71 @@ void TestPsnSessionStore() {
               auth_res.response_json.find("\"exp\":") != std::string::npos,
           "/v1/authorize returns 3-part Base64URL JWT (2 dots), iat, and exp");
 
-    // 6. Session create + customData1 sync from Host to Guest (sessionId len <= 36)
-    const std::string custom_sid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
-    Check(custom_sid.size() == 36, "test sessionId is 36 chars");
-    auto sess_res = host.HandleRequest(
-        "POST", "sessionManager", "/v1/session",
-        "{\"sessionid\":\"" + custom_sid + "\",\"customData1\":\"BASE64_LOBBY_STATE\"}");
-    Check(sess_res.response_json.find("\"sessionId\":\"" + custom_sid + "\"") != std::string::npos &&
-              sess_res.response_json.find("\"customData1\":\"BASE64_LOBBY_STATE\"") != std::string::npos &&
-              !sess_res.outbound_signal_json.empty(),
-          "POST /v1/session returns playerSessions and emits session_sync signal");
+    // 6. Separate Host vs Guest solo session IDs + automatic host_session_invite
+    const std::string host_sid = gotcoop::PsnSessionStore::kHostSessionId;
+    const std::string guest_solo_sid = gotcoop::PsnSessionStore::kGuestSoloSessionId;
+    Check(host_sid.size() == 36 && guest_solo_sid.size() == 36 && host_sid != guest_solo_sid,
+          "Host and Guest solo sessionIds are distinct 36-char GUIDs");
 
+    auto host_sess = host.HandleRequest(
+        "POST", "winhttp", "/api/v1/session?env=prod-qa",
+        "{\"non_psn_userid\":\"" + host_id_str + "\",\"customData1\":\"HOST_LOBBY_DATA\"}");
+    Check(host_sess.response_json.find("\"sessionId\":\"" + host_sid + "\"") != std::string::npos &&
+              host_sess.response_json.find("\"customData1\":\"HOST_LOBBY_DATA\"") != std::string::npos &&
+              host_sess.outbound_signal_json.find("\"type\":\"host_session_invite\"") != std::string::npos,
+          "Host POST /v1/session emits host_session_invite with Host sessionId and customData1");
+
+    // Apply Host invite on Guest
     push_events.clear();
-    guest.ApplyRemoteSignal(sess_res.outbound_signal_json, push_events);
-    Check(guest.SessionId() == custom_sid && guest.SessionId().size() <= 36,
-          "Guest adopts synced sessionId (len <= 36)");
-    Check(guest.CustomData1() == "BASE64_LOBBY_STATE", "Guest adopts synced customData1");
+    guest.ApplyRemoteSignal(host_sess.outbound_signal_json, push_events);
     Check(push_events.size() == 2 &&
-              push_events[0] == "psn:sessionManager:playerSession:created" &&
-              push_events[1] == "psn:sessionManager:ps:customData1:updated",
-          "session_sync queues playerSession and customData1 push events");
+              push_events[0] == "psn:sessionManager:ps:invitations:created" &&
+              push_events[1] == "psn:sessionManager:playerSession:created",
+          "host_session_invite queues invitations:created and playerSession:created");
 
-    // 7. POST /v1/invites on Host -> ApplyRemoteSignal on Guest -> GET /v1/invites on Guest
-    auto inv_post = host.HandleRequest(
-        "POST", "winhttp", "/v1/invites",
-        "{\"sessionid\":\"" + custom_sid + "\"}");
-    Check(!inv_post.outbound_signal_json.empty(), "POST /v1/invites emits outbound invite signal");
+    // Guest creates own solo session — must NOT overwrite Host's customData1 or emit a signal
+    auto guest_solo = guest.HandleRequest(
+        "POST", "winhttp", "/api/v1/session?env=prod-qa",
+        "{\"non_psn_userid\":\"" + guest_id_str + "\",\"customData1\":\"GUEST_SOLO_DATA\"}");
+    Check(guest_solo.response_json.find("\"sessionId\":\"" + guest_solo_sid + "\"") != std::string::npos &&
+              guest_solo.outbound_signal_json.empty() &&
+              guest.CustomData1() == "HOST_LOBBY_DATA",
+          "Guest solo POST /v1/session uses separate sessionId and keeps Host customData1");
+
+    // 7. Guest GET /v1/invites returns exact verified flat cpwebmgr schema
+    auto inv_get = guest.HandleRequest("GET", "winhttp", "/api/v1/invites?env=prod-qa&userid=" + guest_id_str, "");
+    Check(inv_get.response_json ==
+              "{\"invites\":[{\"sessionid\":\"" + host_sid +
+              "\",\"from\":\"" + host_id_str +
+              "\",\"online_id\":\"AliceHost\"}]}",
+          "Guest GET /v1/invites returns exact flat schema (sessionid, from, online_id)");
+
+    // 8. Guest GET /v1/sessions for Host session returns Host's customData1
+    auto get_host_sess = guest.HandleRequest(
+        "GET", "winhttp", "/api/v1/sessions?env=prod-qa&sessionid=" + host_sid, "");
+    Check(get_host_sess.response_json.find("\"customData1\":\"HOST_LOBBY_DATA\"") != std::string::npos &&
+              get_host_sess.response_json.find("\"sessionId\":\"" + host_sid + "\"") != std::string::npos,
+          "Guest GET /v1/sessions returns Host's customData1");
+
+    // 9. Guest POST /v1/join returns top-level 1-element nonPsnPlayers, clears invite, emits member_joined
+    auto join_res = guest.HandleRequest(
+        "POST", "winhttp", "/api/v1/join?env=prod-qa",
+        "{\"non_psn_userid\":\"" + guest_id_str + "\",\"sessionid\":\"" + host_sid + "\"}");
+    Check(join_res.response_json.find("\"nonPsnPlayers\":[{\"playerId\":\"" + guest_id_str + "\"}]") != std::string::npos &&
+              join_res.response_json.find("\"customData1\":\"HOST_LOBBY_DATA\"") != std::string::npos &&
+              join_res.outbound_signal_json.find("\"type\":\"member_joined\"") != std::string::npos,
+          "Guest POST /v1/join returns top-level 1-element nonPsnPlayers and emits member_joined");
+
+    auto inv_after_join = guest.HandleRequest("GET", "winhttp", "/api/v1/invites?env=prod-qa&userid=" + guest_id_str, "");
+    Check(inv_after_join.response_json == "{\"invites\":[]}",
+          "Guest pending invite cleared after joining Host session");
 
     push_events.clear();
-    guest.ApplyRemoteSignal(inv_post.outbound_signal_json, push_events);
-    Check(push_events.size() == 1 &&
-              push_events[0] == "psn:sessionManager:ps:invitations:created",
-          "invite signal queues invitations:created push event");
-
-    auto inv_get = guest.HandleRequest("GET", "winhttp", "/v1/invites?userid=1", "");
-    Check(inv_get.response_json ==
-              "{\"invites\":[{\"sessionid\":\"" + custom_sid +
-              "\",\"from\":{\"online_id\":\"AliceHost\"}}]}",
-          "Guest GET /v1/invites returns synced invite with exact cpwebmgr schema");
+    host.ApplyRemoteSignal(join_res.outbound_signal_json, push_events);
+    Check(host.IsGuestJoinedHost() &&
+              push_events.size() == 1 &&
+              push_events[0] == "psn:sessionManager:ps:m:players:created",
+          "Host marks Guest joined and queues m:players:created push event");
 }
 
 } // namespace

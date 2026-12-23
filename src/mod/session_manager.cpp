@@ -206,6 +206,15 @@ void SessionManager::HandleIpcCommand(const std::string& line) {
         } else {
             GOT_LOG_WARN("net", "Ping failed (no active peer connection)");
         }
+    } else if (cmd == "invite") {
+        std::string inv_sig = BuildActiveHostInviteSignal();
+        if (!inv_sig.empty()) {
+            std::lock_guard<std::mutex> lock(cmd_mutex_);
+            transport_.Send(PacketType::PsnSessionSignal, inv_sig.data(), inv_sig.size(), true);
+            GOT_LOG_INFO("psn-relay", "Manual IPC invite sent to peer");
+        } else {
+            GOT_LOG_WARN("psn-relay", "No active Host Legends session to invite from");
+        }
     } else if (cmd == "status") {
         PushStatusToIpc();
     } else if (cmd == "host") {

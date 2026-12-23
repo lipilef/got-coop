@@ -12,7 +12,9 @@ public:
     static constexpr uint64_t kGuestAccountId = 0x1000000000000002ULL;
     static constexpr int32_t kHostUserId = 0x10000001;
     static constexpr int32_t kGuestUserId = 0x10000002;
-    static constexpr const char* kDefaultSessionId = "11111111-2222-4333-8444-555555555555";
+    static constexpr const char* kHostSessionId = "11111111-2222-4333-8444-555555555555";
+    static constexpr const char* kGuestSoloSessionId = "22222222-2222-4333-8444-555555555555";
+    static constexpr const char* kDefaultSessionId = kHostSessionId;
 
     struct PendingInvite {
         std::string session_id;
@@ -36,11 +38,13 @@ public:
     std::string LocalName() const { return local_name_; }
     std::string PeerName() const { return peer_name_; }
     bool IsPeerConnected() const { return peer_connected_; }
-    std::string SessionId() const { return session_id_; }
-    bool IsSessionActive() const { return session_active_; }
-    std::string CustomData1() const { return custom_data1_; }
+    std::string SessionId() const { return host_session_id_; }
+    bool IsSessionActive() const { return host_session_active_; }
+    std::string CustomData1() const { return host_custom_data1_; }
+    bool IsGuestJoinedHost() const { return guest_joined_host_; }
 
     std::string BuildPeerIdentitySignal() const;
+    std::string BuildActiveHostInviteSignal() const;
 
     HttpResult HandleRequest(
         const std::string& method,
@@ -56,19 +60,30 @@ public:
     static std::string ExtractJsonStringField(const std::string& json, const std::string& key);
 
 private:
-    std::string BuildPlayerSessionsJson() const;
+    std::string BuildSessionObjectJson(bool for_host_session) const;
+    std::string BuildPlayerSessionsJson(bool for_host_session) const;
     std::string BuildInvitesJson() const;
     std::string BuildProfilesJson(const std::string& path) const;
     std::string BuildBasicPresencesJson(const std::string& path) const;
     std::vector<std::string> ParseAccountIdsQuery(const std::string& path) const;
+    void UpsertPendingInvite(
+        const std::string& session_id,
+        const std::string& from_account_id,
+        const std::string& from_online_id);
 
     bool is_host_ = true;
     std::string local_name_ = "HostP1";
     std::string peer_name_ = "GuestP2";
     bool peer_connected_ = false;
-    std::string session_id_ = kDefaultSessionId;
-    bool session_active_ = false;
-    std::string custom_data1_;
+
+    std::string host_session_id_ = kHostSessionId;
+    std::string host_custom_data1_;
+    bool host_session_active_ = false;
+
+    std::string guest_solo_session_id_ = kGuestSoloSessionId;
+    std::string guest_solo_custom_data1_;
+    bool guest_joined_host_ = false;
+
     std::string leader_account_id_ = std::to_string(kHostAccountId);
     std::vector<PendingInvite> pending_invites_;
 };

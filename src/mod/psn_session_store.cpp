@@ -94,6 +94,16 @@ std::string JsonUnescapeBasic(const std::string& raw) {
     return out;
 }
 
+std::string ExtractQueryParam(const std::string& path, const std::string& key_lower) {
+    std::string lp = ToLowerAscii(path);
+    std::string needle = key_lower + "=";
+    size_t pos = lp.find(needle);
+    if (pos == std::string::npos) return {};
+    size_t start = pos + needle.size();
+    size_t end = path.find('&', start);
+    return (end == std::string::npos) ? path.substr(start) : path.substr(start, end - start);
+}
+
 } // namespace
 
 std::string PsnSessionStore::JsonEscape(const std::string& s) {
@@ -185,17 +195,35 @@ std::string PsnSessionStore::BuildPeerIdentitySignal() const {
            "\",\"onlineId\":\"" + JsonEscape(local_name_) + "\"}";
 }
 
-std::vector<std::string> PsnSessionStore::ParseAccountIdsQuery(const std::string& path) const {
-    std::string lp = ToLowerAscii(path);
-    size_t key_pos = lp.find("accountids=");
-    if (key_pos == std::string::npos) {
+std::string PsnSessionStore::BuildActiveHostInviteSignal() const {
+    if (!is_host_ || !host_session_active_) {
         return {};
     }
-    size_t val_start = key_pos + 11; // strlen("accountids=")
-    size_t val_end = path.find('&', val_start);
-    std::string raw = (val_end == std::string::npos)
-                          ? path.substr(val_start)
-                          : path.substr(val_start, val_end - val_start);
+    return "{\"type\":\"host_session_invite\",\"sessionId\":\"" +
+           JsonEscape(host_session_id_) +
+           "\",\"customData1\":\"" + JsonEscape(host_custom_data1_) +
+           "\",\"fromAccountId\":\"" + std::to_string(kHostAccountId) +
+           "\",\"fromOnlineId\":\"" + JsonEscape(local_name_) + "\"}";
+}
+
+void PsnSessionStore::UpsertPendingInvite(
+    const std::string& session_id,
+    const std::string& from_account_id,
+    const std::string& from_online_id) {
+    for (auto& inv : pending_invites_) {
+        if (inv.session_id == session_id && inv.from_account_id == from_account_id) {
+            inv.from_online_id = from_online_id;
+            return;
+        }
+    }
+    pending_invites_.push_back(PendingInvite{session_id, from_account_id, from_online_id});
+}
+
+std::vector<std::string> PsnSessionStore::ParseAccountIdsQuery(const std::string& path) const {
+    std::string raw = ExtractQueryParam(path, "accountids");
+    if (raw.empty()) {
+        return {};
+    }
     raw = ReplaceAll(raw, "%2C", ",");
     raw = ReplaceAll(raw, "%2c", ",");
 
@@ -247,36 +275,60 @@ std::string PsnSessionStore::BuildBasicPresencesJson(const std::string& path) co
     return out;
 }
 
-std::string PsnSessionStore::BuildPlayerSessionsJson() const {
+std::string PsnSessionStore::BuildSessionObjectJson(bool for_host_session) const {
     const std::string host_id = std::to_string(kHostAccountId);
     const std::string guest_id = std::to_string(kGuestAccountId);
     const std::string host_name = is_host_ ? local_name_ : peer_name_;
     const std::string guest_name = is_host_ ? peer_name_ : local_name_;
+
+    if (!for_host_session) {
+        const std::string players =
+            "[{\"accountId\":\"" + guest_id + "\",\"onlineId\":\"" + JsonEscape(guest_name) + "\"}]";
+        const std::string non_psn_players =
+            "[{\"playerId\":\"" + guest_id + "\",\"onlineId\":\"" + JsonEscape(guest_name) + "\"}]";
+        return "{\"sessionId\":\"" + JsonEscape(guest_solo_session_id_) +
+               "\",\"customData1\":\"" + JsonEscape(guest_solo_custom_data1_) +
+               "\",\"leader\":{\"accountId\":\"" + guest_id +
+               "\"},\"nonPsnLeader\":{\"playerId\":\"" + guest_id +
+               "\"},\"players\":" + players +
+               ",\"nonPsnPlayers\":" + non_psn_players + "}";
+    }
+
     const std::string leader_id = leader_account_id_.empty() ? host_id : leader_account_id_;
+    std::string players =
+        "[{\"accountId\":\"" + host_id + "\",\"onlineId\":\"" + JsonEscape(host_name) + "\"}";
+    std::string non_psn_players =
+        "[{\"playerId\":\"" + host_id + "\",\"onlineId\":\"" + JsonEscape(host_name) + "\"}";
+    if (guest_joined_host_ || !is_host_) {
+        players += ",{\"accountId\":\"" + guest_id + "\",\"onlineId\":\"" + JsonEscape(guest_name) + "\"}";
+        non_psn_players += ",{\"playerId\":\"" + guest_id + "\",\"onlineId\":\"" + JsonEscape(guest_name) + "\"}";
+    }
+    players += "]";
+    non_psn_players += "]";
 
-    const std::string players =
-        "[{\"accountId\":\"" + host_id + "\",\"onlineId\":\"" + JsonEscape(host_name) +
-        "\"},{\"accountId\":\"" + guest_id + "\",\"onlineId\":\"" + JsonEscape(guest_name) + "\"}]";
-    const std::string non_psn_players =
-        "[{\"playerId\":\"" + host_id + "\",\"onlineId\":\"" + JsonEscape(host_name) +
-        "\"},{\"playerId\":\"" + guest_id + "\",\"onlineId\":\"" + JsonEscape(guest_name) + "\"}]";
-
-    std::string out = "{\"playerSessions\":[{\"sessionId\":\"" + JsonEscape(session_id_) +
-                      "\",\"customData1\":\"" + JsonEscape(custom_data1_) +
-                      "\",\"leader\":{\"accountId\":\"" + JsonEscape(leader_id) +
-                      "\"},\"nonPsnLeader\":{\"playerId\":\"" + JsonEscape(leader_id) +
-                      "\"},\"players\":" + players +
-                      ",\"nonPsnPlayers\":" + non_psn_players +
-                      "}],\"sessionId\":\"" + JsonEscape(session_id_) + "\"}";
-    return out;
+    return "{\"sessionId\":\"" + JsonEscape(host_session_id_) +
+           "\",\"customData1\":\"" + JsonEscape(host_custom_data1_) +
+           "\",\"leader\":{\"accountId\":\"" + JsonEscape(leader_id) +
+           "\"},\"nonPsnLeader\":{\"playerId\":\"" + JsonEscape(leader_id) +
+           "\"},\"players\":" + players +
+           ",\"nonPsnPlayers\":" + non_psn_players + "}";
 }
 
+std::string PsnSessionStore::BuildPlayerSessionsJson(bool for_host_session) const {
+    const std::string& sid = for_host_session ? host_session_id_ : guest_solo_session_id_;
+    return "{\"playerSessions\":[" + BuildSessionObjectJson(for_host_session) +
+           "],\"sessionId\":\"" + JsonEscape(sid) + "\"}";
+}
+
+// Verified exact flat schema from GhostOfTsushima.exe+0x7CCF3C..0x7CD080:
+// {"invites":[{"sessionid":"<len<=36>","from":"<decimal_accountId>","online_id":"<sender_name>"}]}
 std::string PsnSessionStore::BuildInvitesJson() const {
     std::string out = "{\"invites\":[";
     for (size_t i = 0; i < pending_invites_.size(); ++i) {
         if (i > 0) out.push_back(',');
         out += "{\"sessionid\":\"" + JsonEscape(pending_invites_[i].session_id) +
-               "\",\"from\":{\"online_id\":\"" + JsonEscape(pending_invites_[i].from_online_id) + "\"}}";
+               "\",\"from\":\"" + JsonEscape(pending_invites_[i].from_account_id) +
+               "\",\"online_id\":\"" + JsonEscape(pending_invites_[i].from_online_id) + "\"}";
     }
     out += "]}";
     return out;
@@ -355,12 +407,15 @@ PsnSessionStore::HttpResult PsnSessionStore::HandleRequest(
         if (m == "POST") {
             std::string body_sid = ExtractJsonStringField(req_body, "sessionid");
             if (body_sid.empty()) body_sid = ExtractJsonStringField(req_body, "sessionId");
-            if (!body_sid.empty() && body_sid.size() <= 36) {
-                session_id_ = body_sid;
+            if (is_host_ && !body_sid.empty() && body_sid.size() <= 36) {
+                host_session_id_ = body_sid;
             }
-            session_active_ = true;
+            if (is_host_) {
+                host_session_active_ = true;
+            }
+            const std::string& target_sid = is_host_ ? host_session_id_ : guest_solo_session_id_;
             res.outbound_signal_json = "{\"type\":\"invite\",\"sessionId\":\"" +
-                                       JsonEscape(session_id_) +
+                                       JsonEscape(target_sid) +
                                        "\",\"fromAccountId\":\"" + std::to_string(LocalAccountId()) +
                                        "\",\"fromOnlineId\":\"" + JsonEscape(local_name_) + "\"}";
             res.response_json = "{\"status\":\"ok\",\"invites\":[]}";
@@ -373,50 +428,107 @@ PsnSessionStore::HttpResult PsnSessionStore::HandleRequest(
         return res;
     }
 
-    // 9. Session manager / playerSessions / cpwebmgr sessions & join
-    if (lg.find("sessionmanager") != std::string::npos ||
-        lp.find("playersessions") != std::string::npos ||
-        lp.find("/v1/session") != std::string::npos ||
-        lp.find("/v1/sessions") != std::string::npos ||
-        lp.find("/v1/join") != std::string::npos) {
-        std::string custom = ExtractJsonStringField(req_body, "customData1");
-        if (!custom.empty()) {
-            custom_data1_ = custom;
-        }
+    // 9. Explicit Join (/v1/join)
+    // Verified parser GhostOfTsushima.exe+0x7D02D0..0x7D0333 checks top-level 1-element nonPsnPlayers[0].playerId!
+    if (lp.find("/v1/join") != std::string::npos) {
         std::string sid = ExtractJsonStringField(req_body, "sessionid");
         if (sid.empty()) sid = ExtractJsonStringField(req_body, "sessionId");
-        if (!sid.empty() && sid.size() <= 36) {
-            session_id_ = sid;
+        if (sid.empty()) sid = ExtractQueryParam(path, "sessionid");
+        if (!sid.empty() && sid.size() <= 36 && sid != guest_solo_session_id_) {
+            host_session_id_ = sid;
         }
-        if (m == "DELETE") {
-            session_active_ = false;
-            res.response_json = "{\"status\":\"ok\"}";
-            return res;
-        }
-        session_active_ = true;
-        if (m == "POST" || m == "PUT" || m == "PATCH") {
-            res.outbound_signal_json = "{\"type\":\"session_sync\",\"sessionId\":\"" +
-                                       JsonEscape(session_id_) +
-                                       "\",\"customData1\":\"" + JsonEscape(custom_data1_) +
-                                       "\",\"leaderAccountId\":\"" + JsonEscape(leader_account_id_) + "\"}";
-        }
-        res.response_json = BuildPlayerSessionsJson();
+        guest_joined_host_ = true;
+        pending_invites_.erase(
+            std::remove_if(pending_invites_.begin(), pending_invites_.end(),
+                           [this](const PendingInvite& inv) {
+                               return inv.session_id == host_session_id_;
+                           }),
+            pending_invites_.end());
+
+        res.outbound_signal_json = "{\"type\":\"member_joined\",\"accountId\":\"" +
+                                   std::to_string(LocalAccountId()) +
+                                   "\",\"onlineId\":\"" + JsonEscape(local_name_) +
+                                   "\",\"sessionId\":\"" + JsonEscape(host_session_id_) + "\"}";
+        res.response_json = "{\"nonPsnPlayers\":[{\"playerId\":\"" +
+                            std::to_string(LocalAccountId()) +
+                            "\"}],\"playerSessions\":[" + BuildSessionObjectJson(true) +
+                            "],\"sessionId\":\"" + JsonEscape(host_session_id_) + "\"}";
         return res;
     }
 
-    // 10. Matches
+    // 10. Session manager / playerSessions / cpwebmgr /v1/session(s)
+    if (lg.find("sessionmanager") != std::string::npos ||
+        lp.find("playersessions") != std::string::npos ||
+        lp.find("/v1/session") != std::string::npos ||
+        lp.find("/v1/sessions") != std::string::npos) {
+        std::string req_sid = ExtractJsonStringField(req_body, "sessionid");
+        if (req_sid.empty()) req_sid = ExtractJsonStringField(req_body, "sessionId");
+        if (req_sid.empty()) req_sid = ExtractQueryParam(path, "sessionid");
+        std::string custom = ExtractJsonStringField(req_body, "customData1");
+
+        const bool targets_host_sid = (!req_sid.empty() && req_sid == host_session_id_);
+        const bool targets_guest_solo = (!req_sid.empty() && req_sid == guest_solo_session_id_);
+
+        if (m == "DELETE") {
+            if (!is_host_ && targets_guest_solo) {
+                // Keep host_session_active_ intact
+            } else if (!is_host_ && targets_host_sid) {
+                guest_joined_host_ = false;
+            } else if (is_host_) {
+                host_session_active_ = false;
+            }
+            res.response_json = "{\"status\":\"ok\"}";
+            return res;
+        }
+
+        if (m == "GET") {
+            if (targets_guest_solo) {
+                res.response_json = BuildPlayerSessionsJson(false);
+            } else {
+                res.response_json = BuildPlayerSessionsJson(true);
+            }
+            return res;
+        }
+
+        // POST / PUT / PATCH
+        if (is_host_) {
+            if (!req_sid.empty() && req_sid.size() <= 36 && req_sid != guest_solo_session_id_) {
+                host_session_id_ = req_sid;
+            }
+            if (!custom.empty()) {
+                host_custom_data1_ = custom;
+            }
+            host_session_active_ = true;
+            leader_account_id_ = std::to_string(kHostAccountId);
+            res.outbound_signal_json = BuildActiveHostInviteSignal();
+            res.response_json = BuildPlayerSessionsJson(true);
+        } else {
+            if (targets_host_sid) {
+                res.response_json = BuildPlayerSessionsJson(true);
+            } else {
+                // Guest's own solo lobby: keep strictly separate from Host's session state.
+                if (!custom.empty()) {
+                    guest_solo_custom_data1_ = custom;
+                }
+                res.response_json = BuildPlayerSessionsJson(false);
+            }
+        }
+        return res;
+    }
+
+    // 11. Matches
     if (lp.find("/v1/matches") != std::string::npos) {
         res.response_json = "{\"matchId\":\"gotcoop-match-0001\",\"status\":\"PLAYING\"}";
         return res;
     }
 
-    // 11. Entitlements
+    // 12. Entitlements
     if (lp.find("entitlement") != std::string::npos || lg.find("entitlement") != std::string::npos) {
         res.response_json = "{\"entitlements\":[],\"gotCoopEmulated\":true}";
         return res;
     }
 
-    // 12. Fallback
+    // 13. Fallback
     res.response_json = "{\"status\":\"ok\",\"gotCoopEmulated\":true}";
     return res;
 }
@@ -436,48 +548,76 @@ void PsnSessionStore::ApplyRemoteSignal(
         return;
     }
 
+    if (type == "host_session_invite") {
+        if (!is_host_) {
+            std::string sid = ExtractJsonStringField(json_signal, "sessionId");
+            if (!sid.empty() && sid.size() <= 36) {
+                host_session_id_ = sid;
+            }
+            std::string custom = ExtractJsonStringField(json_signal, "customData1");
+            if (!custom.empty()) {
+                host_custom_data1_ = custom;
+            }
+            host_session_active_ = true;
+            leader_account_id_ = std::to_string(kHostAccountId);
+
+            std::string from_account = ExtractJsonStringField(json_signal, "fromAccountId");
+            if (from_account.empty()) from_account = std::to_string(kHostAccountId);
+            std::string from_online = ExtractJsonStringField(json_signal, "fromOnlineId");
+            if (from_online.empty()) from_online = peer_name_;
+            UpsertPendingInvite(host_session_id_, from_account, from_online);
+
+            out_push_events.emplace_back("psn:sessionManager:ps:invitations:created");
+            out_push_events.emplace_back("psn:sessionManager:playerSession:created");
+        }
+        return;
+    }
+
+    if (type == "member_joined") {
+        guest_joined_host_ = true;
+        std::string online_id = ExtractJsonStringField(json_signal, "onlineId");
+        if (!online_id.empty()) {
+            peer_name_ = online_id;
+        }
+        out_push_events.emplace_back("psn:sessionManager:ps:m:players:created");
+        return;
+    }
+
     if (type == "session_sync") {
-        std::string sid = ExtractJsonStringField(json_signal, "sessionId");
-        if (!sid.empty() && sid.size() <= 36) {
-            session_id_ = sid;
+        if (!is_host_) {
+            std::string sid = ExtractJsonStringField(json_signal, "sessionId");
+            if (!sid.empty() && sid.size() <= 36) {
+                host_session_id_ = sid;
+            }
+            std::string custom = ExtractJsonStringField(json_signal, "customData1");
+            if (!custom.empty()) {
+                host_custom_data1_ = custom;
+            }
+            std::string leader = ExtractJsonStringField(json_signal, "leaderAccountId");
+            if (!leader.empty()) {
+                leader_account_id_ = leader;
+            }
+            host_session_active_ = true;
+            out_push_events.emplace_back("psn:sessionManager:playerSession:created");
+            out_push_events.emplace_back("psn:sessionManager:ps:customData1:updated");
         }
-        std::string custom = ExtractJsonStringField(json_signal, "customData1");
-        if (!custom.empty()) {
-            custom_data1_ = custom;
-        }
-        std::string leader = ExtractJsonStringField(json_signal, "leaderAccountId");
-        if (!leader.empty()) {
-            leader_account_id_ = leader;
-        }
-        session_active_ = true;
-        out_push_events.emplace_back("psn:sessionManager:playerSession:created");
-        out_push_events.emplace_back("psn:sessionManager:ps:customData1:updated");
         return;
     }
 
     if (type == "invite") {
         std::string sid = ExtractJsonStringField(json_signal, "sessionId");
         if (sid.empty() || sid.size() > 36) {
-            sid = session_id_;
-        } else {
-            session_id_ = sid;
+            sid = host_session_id_;
+        } else if (!is_host_) {
+            host_session_id_ = sid;
         }
         std::string from_account = ExtractJsonStringField(json_signal, "fromAccountId");
         if (from_account.empty()) from_account = std::to_string(PeerAccountId());
         std::string from_online = ExtractJsonStringField(json_signal, "fromOnlineId");
         if (from_online.empty()) from_online = peer_name_;
 
-        bool exists = false;
-        for (const auto& inv : pending_invites_) {
-            if (inv.session_id == sid && inv.from_online_id == from_online) {
-                exists = true;
-                break;
-            }
-        }
-        if (!exists) {
-            pending_invites_.push_back(PendingInvite{sid, from_account, from_online});
-        }
-        session_active_ = true;
+        UpsertPendingInvite(sid, from_account, from_online);
+        host_session_active_ = true;
         out_push_events.emplace_back("psn:sessionManager:ps:invitations:created");
         return;
     }

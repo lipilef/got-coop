@@ -1188,8 +1188,15 @@ std::string BuildLocalPsnIdentitySignal() {
     return g_store.BuildPeerIdentitySignal();
 }
 
+std::string BuildActiveHostInviteSignal() {
+    std::lock_guard<std::recursive_mutex> lock(g_psn_mutex);
+    return g_store.BuildActiveHostInviteSignal();
+}
+
 void OnRemotePsnSignalReceived(const std::string& json_signal) {
     size_t queued_count = 0;
+    std::string resend_invite;
+    PsnSignalSendFn sender_copy;
     {
         std::lock_guard<std::recursive_mutex> lock(g_psn_mutex);
         g_last_signals["last"] = json_signal;
@@ -1199,9 +1206,18 @@ void OnRemotePsnSignalReceived(const std::string& json_signal) {
         for (auto& ev : push_events) {
             g_pending_push_events.push_back(std::move(ev));
         }
+        if (g_store.IsHost() &&
+            PsnSessionStore::ExtractJsonStringField(json_signal, "type") == "peer_identity") {
+            resend_invite = g_store.BuildActiveHostInviteSignal();
+            sender_copy = g_signal_sender;
+        }
     }
     GOT_LOG_INFO("psn-relay", "Remote PSN signal received (queuedPush=%zu): %s",
                  queued_count, json_signal.c_str());
+    if (sender_copy && !resend_invite.empty()) {
+        GOT_LOG_INFO("psn-relay", "Re-sending active Host invite to newly connected Guest");
+        sender_copy(resend_invite);
+    }
 }
 
 } // namespace gotcoop
