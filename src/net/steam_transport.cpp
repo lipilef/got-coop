@@ -7,6 +7,7 @@
 #include <windows.h>
 
 #include <chrono>
+#include <cstddef>
 #include <cstring>
 
 namespace gotcoop {
@@ -41,6 +42,9 @@ struct SteamNetConnectionStatusChangedPartial {
     SteamNetConnectionInfoPartial info;
     int e_old_state;
 };
+
+static_assert(offsetof(SteamNetConnectionInfoPartial, e_state) == 176, "SteamNetConnectionInfo_t::m_eState offset");
+static_assert(offsetof(SteamNetConnectionStatusChangedPartial, info) == 8, "SteamNetConnectionStatusChangedCallback_t::m_info offset");
 
 struct SteamNetworkingMessagePartial {
     void* m_pData;
@@ -228,7 +232,13 @@ void SteamTransport::OnConnectionStatusChanged(void* info_ptr) {
             peer_label_ = id_str;
             state_.store(ConnectionState::Connected);
             last_ping_ms_ = NowMs();
-            GOT_LOG_INFO("steam", "Steam P2P connected to %s", peer_label_.c_str());
+            if (!is_host_) {
+                auto pkt = SerializePacket(PacketType::Hello, next_seq_.fetch_add(1));
+                SendRaw(pkt.data(), pkt.size(), kSteamNetSend_Reliable);
+                GOT_LOG_INFO("steam", "Steam P2P connected to %s (sent Hello)", peer_label_.c_str());
+            } else {
+                GOT_LOG_INFO("steam", "Steam P2P connected to %s", peer_label_.c_str());
+            }
         }
     } else if (st == kSteamConnState_ClosedByPeer || st == kSteamConnState_ProblemDetectedLocally) {
         if (ev->h_conn == conn_) {
@@ -363,6 +373,13 @@ void SteamTransport::Poll(const PacketCallback& on_packet) {
                 uint64_t cur = NowMs();
                 if (cur >= sent_ts) {
                     rtt_ms_.store(static_cast<uint32_t>(cur - sent_ts));
+                }
+            } else if (ptype == PacketType::Hello) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (is_host_ && conn_ != 0) {
+                    auto ack = SerializePacket(PacketType::HelloAck, next_seq_.fetch_add(1));
+                    SendRaw(ack.data(), ack.size(), kSteamNetSend_Reliable);
+                    GOT_LOG_INFO("steam", "Steam P2P received Hello -> sent HelloAck");
                 }
             }
             if (on_packet) {

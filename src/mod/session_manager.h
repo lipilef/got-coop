@@ -49,6 +49,8 @@ private:
     std::thread worker_;
     std::mutex cmd_mutex_;
     uint64_t last_status_ms_ = 0;
+    uint64_t last_steam_retry_ms_ = 0;
+    bool steam_ready_logged_ = false;
 };
 
 } // namespace gotcoop

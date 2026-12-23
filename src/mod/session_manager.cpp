@@ -107,6 +107,25 @@ void SessionManager::ServiceLoop() {
         }
 
         uint64_t now = SteadyNowMs();
+        if ((cfg_.transport_mode == TransportMode::SteamP2P || cfg_.transport_mode == TransportMode::Hybrid) &&
+            !steam_ready_logged_) {
+            if (transport_.GetLocalSteamId() != 0) {
+                steam_ready_logged_ = true;
+                PushStatusToIpc();
+            } else if (now - last_steam_retry_ms_ >= 2000) {
+                last_steam_retry_ms_ = now;
+                bool started = false;
+                {
+                    std::lock_guard<std::mutex> lock(cmd_mutex_);
+                    started = transport_.TryStartSteam(
+                        cfg_.role == Role::Host, cfg_.host_steam_id, cfg_.steam_virtual_port);
+                }
+                if (started) {
+                    steam_ready_logged_ = true;
+                    PushStatusToIpc();
+                }
+            }
+        }
         if (now - last_status_ms_ >= 1000) {
             PushStatusToIpc();
             last_status_ms_ = now;

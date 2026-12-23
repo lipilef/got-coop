@@ -33,6 +33,22 @@ bool HybridTransport::ConnectBySteam(uint64_t steam_id, int steam_vport) {
     return steam_.ConnectP2P(steam_id, steam_vport);
 }
 
+bool HybridTransport::TryStartSteam(bool is_host, uint64_t host_steam_id, int steam_vport) {
+    const auto st = steam_.GetStats().state;
+    if (steam_.GetLocalSteamId() != 0 &&
+        st != ConnectionState::Idle &&
+        st != ConnectionState::Error) {
+        return true;
+    }
+    if (is_host) {
+        return steam_.HostP2P(steam_vport);
+    }
+    if (host_steam_id != 0) {
+        return steam_.ConnectP2P(host_steam_id, steam_vport);
+    }
+    return false;
+}
+
 bool HybridTransport::SendPing() {
     auto st_stats = steam_.GetStats();
     if (st_stats.state == ConnectionState::Connected) {

@@ -14,6 +14,7 @@ public:
     bool Host(TransportMode mode, uint16_t udp_port, int steam_vport);
     bool ConnectByIP(const std::string& ip, uint16_t port);
     bool ConnectBySteam(uint64_t steam_id, int steam_vport);
+    bool TryStartSteam(bool is_host, uint64_t host_steam_id, int steam_vport);
     bool SendPing();
 
     bool Send(PacketType type, const void* payload, size_t size, bool reliable = true) override;
