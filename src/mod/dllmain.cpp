@@ -3,6 +3,7 @@
 #endif
 #include <windows.h>
 
+#include "cutscene_skip.h"
 #include "iat_hook.h"
 #include "psn_bridge.h"
 #include "save_redirect.h"
@@ -86,6 +87,13 @@ void RunSafeBootstrap() {
 
     gotcoop::InstallSteamTicketCrashFix(game_mod);
 
+    if (cfg.skip_intro) {
+        gotcoop::InstallIntroSkipPatch(game_mod);
+    }
+    if (cfg.cutscene_fast_forward) {
+        gotcoop::InstallCutsceneFastForwardHooks(game_mod, cfg.cutscene_fast_forward, cfg.cutscene_ff_scale);
+    }
+
     g_session.Start(game_mod, ini_path, ipc_pipe, cfg);
 }
 
@@ -134,6 +142,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID /*reserved*/) {
         }
     } else if (reason == DLL_PROCESS_DETACH) {
         g_session.Stop();
+        gotcoop::UninstallCutsceneFastForwardHooks(GetModuleHandleW(nullptr));
     }
     return TRUE;
 }

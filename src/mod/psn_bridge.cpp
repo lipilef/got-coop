@@ -1093,6 +1093,16 @@ BOOL WINAPI HookWinHttpQueryHeaders(
                     SetLastError(ERROR_INSUFFICIENT_BUFFER);
                     return FALSE;
                 }
+                std::wstring clen_str = std::to_wstring(clen);
+                DWORD bytes = static_cast<DWORD>((clen_str.size() + 1) * sizeof(wchar_t));
+                if (buffer && buffer_len && *buffer_len >= bytes) {
+                    std::memcpy(buffer, clen_str.c_str(), bytes);
+                    *buffer_len = bytes - sizeof(wchar_t);
+                    return TRUE;
+                }
+                if (buffer_len) *buffer_len = bytes;
+                SetLastError(ERROR_INSUFFICIENT_BUFFER);
+                return FALSE;
             }
             SetLastError(ERROR_WINHTTP_HEADER_NOT_FOUND);
             return FALSE;

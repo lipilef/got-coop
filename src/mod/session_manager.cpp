@@ -1,4 +1,5 @@
 #include "session_manager.h"
+#include "cutscene_skip.h"
 #include "legends_probe.h"
 #include "psn_bridge.h"
 #include "../common/logger.h"
@@ -100,7 +101,7 @@ void SessionManager::ServiceLoop() {
 
     while (running_.load()) {
         {
-            std::lock_guard<std::mutex> lock(cmd_mutex_);
+            std::lock_guard<std::recursive_mutex> lock(cmd_mutex_);
             transport_.Poll([this](const PacketHeader& hdr, const uint8_t* payload) {
                 HandleIncomingPacket(hdr, payload);
             });
@@ -116,7 +117,7 @@ void SessionManager::ServiceLoop() {
                 last_steam_retry_ms_ = now;
                 bool started = false;
                 {
-                    std::lock_guard<std::mutex> lock(cmd_mutex_);
+                    std::lock_guard<std::recursive_mutex> lock(cmd_mutex_);
                     started = transport_.TryStartSteam(
                         cfg_.role == Role::Host, cfg_.host_steam_id, cfg_.steam_virtual_port);
                 }
@@ -124,6 +125,20 @@ void SessionManager::ServiceLoop() {
                     steam_ready_logged_ = true;
                     PushStatusToIpc();
                 }
+            }
+        }
+        if (cfg_.role == Role::Guest &&
+            (cfg_.transport_mode == TransportMode::SteamP2P || cfg_.transport_mode == TransportMode::Hybrid) &&
+            cfg_.host_steam_id != 0 &&
+            steam_ready_logged_) {
+            const auto st = transport_.GetStats().state;
+            if ((st == ConnectionState::Idle || st == ConnectionState::Error) &&
+                now - last_guest_reconnect_ms_ >= 5000) {
+                last_guest_reconnect_ms_ = now;
+                GOT_LOG_INFO("steam", "Retrying Steam P2P connection to Host %llu...",
+                             static_cast<unsigned long long>(cfg_.host_steam_id));
+                std::lock_guard<std::recursive_mutex> lock(cmd_mutex_);
+                transport_.TryStartSteam(false, cfg_.host_steam_id, cfg_.steam_virtual_port);
             }
         }
         if (now - last_status_ms_ >= 1000) {
@@ -183,7 +198,7 @@ void SessionManager::SendGameplayRules() {
 }
 
 void SessionManager::SendPsnSignal(const std::string& json_signal) {
-    std::lock_guard<std::mutex> lock(cmd_mutex_);
+    std::lock_guard<std::recursive_mutex> lock(cmd_mutex_);
     if (!json_signal.empty()) {
         transport_.Send(PacketType::PsnSessionSignal, json_signal.data(), json_signal.size(), true);
     }
@@ -219,7 +234,7 @@ void SessionManager::HandleIpcCommand(const std::string& line) {
     if (cmd == "scan") {
         LogLegendsProbeReport(game_module_);
     } else if (cmd == "ping") {
-        std::lock_guard<std::mutex> lock(cmd_mutex_);
+        std::lock_guard<std::recursive_mutex> lock(cmd_mutex_);
         if (transport_.SendPing()) {
             GOT_LOG_INFO("net", "Ping sent to peer");
         } else {
@@ -228,7 +243,7 @@ void SessionManager::HandleIpcCommand(const std::string& line) {
     } else if (cmd == "invite") {
         std::string inv_sig = BuildActiveHostInviteSignal();
         if (!inv_sig.empty()) {
-            std::lock_guard<std::mutex> lock(cmd_mutex_);
+            std::lock_guard<std::recursive_mutex> lock(cmd_mutex_);
             transport_.Send(PacketType::PsnSessionSignal, inv_sig.data(), inv_sig.size(), true);
             GOT_LOG_INFO("psn-relay", "Manual IPC invite sent to peer");
         } else {
@@ -236,8 +251,24 @@ void SessionManager::HandleIpcCommand(const std::string& line) {
         }
     } else if (cmd == "status") {
         PushStatusToIpc();
+    } else if (cmd == "reconnect") {
+        std::lock_guard<std::recursive_mutex> lock(cmd_mutex_);
+        CoopConfig updated = cfg_;
+        if (updated.LoadFromFile(ini_path_)) {
+            cfg_ = updated;
+        }
+        SetCutsceneFastForwardConfig(cfg_.cutscene_fast_forward, cfg_.cutscene_ff_scale);
+        const bool saved_probe = cfg_.auto_run_re_probe;
+        cfg_.auto_run_re_probe = false;
+        steam_ready_logged_ = false;
+        last_guest_reconnect_ms_ = SteadyNowMs();
+        ApplyAutoStart();
+        cfg_.auto_run_re_probe = saved_probe;
+        PushStatusToIpc();
+        GOT_LOG_INFO("net", "Reconnecting using updated config (role=%s mode=%s)",
+                     RoleToString(cfg_.role), TransportModeToString(cfg_.transport_mode));
     } else if (cmd == "host") {
-        std::lock_guard<std::mutex> lock(cmd_mutex_);
+        std::lock_guard<std::recursive_mutex> lock(cmd_mutex_);
         cfg_.role = Role::Host;
         transport_.Host(cfg_.transport_mode, cfg_.listen_port, cfg_.steam_virtual_port);
         SetPsnSessionIdentity(true, cfg_.player_name, "");
@@ -247,7 +278,7 @@ void SessionManager::HandleIpcCommand(const std::string& line) {
         uint16_t port = cfg_.host_port;
         iss >> ip >> port;
         if (!ip.empty()) {
-            std::lock_guard<std::mutex> lock(cmd_mutex_);
+            std::lock_guard<std::recursive_mutex> lock(cmd_mutex_);
             cfg_.role = Role::Guest;
             cfg_.host_ip = ip;
             cfg_.host_port = port;
@@ -258,21 +289,22 @@ void SessionManager::HandleIpcCommand(const std::string& line) {
         uint64_t sid = 0;
         iss >> sid;
         if (sid != 0) {
-            std::lock_guard<std::mutex> lock(cmd_mutex_);
+            std::lock_guard<std::recursive_mutex> lock(cmd_mutex_);
             cfg_.role = Role::Guest;
             cfg_.host_steam_id = sid;
             transport_.ConnectBySteam(sid, cfg_.steam_virtual_port);
             PushStatusToIpc();
         }
     } else if (cmd == "disconnect") {
-        std::lock_guard<std::mutex> lock(cmd_mutex_);
+        std::lock_guard<std::recursive_mutex> lock(cmd_mutex_);
         transport_.Close();
         PushStatusToIpc();
     } else if (cmd == "reload_cfg") {
-        std::lock_guard<std::mutex> lock(cmd_mutex_);
+        std::lock_guard<std::recursive_mutex> lock(cmd_mutex_);
         CoopConfig updated = cfg_;
         if (updated.LoadFromFile(ini_path_)) {
             cfg_ = updated;
+            SetCutsceneFastForwardConfig(cfg_.cutscene_fast_forward, cfg_.cutscene_ff_scale);
             GOT_LOG_INFO("core", "Reloaded config from %s", WideToUtf8(ini_path_).c_str());
             if (cfg_.role == Role::Host && transport_.GetStats().state == ConnectionState::Connected) {
                 SendGameplayRules();

@@ -47,6 +47,9 @@ struct CoopConfig {
     bool auto_pull_fast_travel = true;
     float enemy_hp_scale = 1.5f;
     bool mirror_story_progress = false;
+    bool skip_intro = true;
+    bool cutscene_fast_forward = true;
+    float cutscene_ff_scale = 8.0f;
 
     static CoopConfig Defaults();
     bool LoadFromFile(const std::wstring& path);

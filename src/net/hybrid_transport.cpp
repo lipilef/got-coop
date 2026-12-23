@@ -40,13 +40,16 @@ bool HybridTransport::TryStartSteam(bool is_host, uint64_t host_steam_id, int st
         st != ConnectionState::Error) {
         return true;
     }
+    bool started = false;
     if (is_host) {
-        return steam_.HostP2P(steam_vport);
+        started = steam_.HostP2P(steam_vport);
+    } else if (host_steam_id != 0) {
+        started = steam_.ConnectP2P(host_steam_id, steam_vport);
     }
-    if (host_steam_id != 0) {
-        return steam_.ConnectP2P(host_steam_id, steam_vport);
+    if (started && mode_ == TransportMode::DirectIP) {
+        mode_ = TransportMode::Hybrid;
     }
-    return false;
+    return started;
 }
 
 bool HybridTransport::SendPing() {

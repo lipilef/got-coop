@@ -1,5 +1,6 @@
 #include "../src/common/config.h"
 #include "../src/common/protocol.h"
+#include "../src/mod/cutscene_skip.h"
 #include "../src/mod/iat_hook.h"
 #include "../src/mod/psn_session_store.h"
 #include "../src/mod/save_redirect.h"
@@ -44,6 +45,9 @@ void TestConfigRoundtrip() {
     a.enemy_hp_scale = 2.25f;
     a.friendly_fire = true;
     a.mirror_story_progress = true;
+    a.skip_intro = false;
+    a.cutscene_fast_forward = false;
+    a.cutscene_ff_scale = 12.5f;
     a.player_name = "Jin_P2";
 
     Check(a.SaveToFile(tmp_ini), "SaveToFile succeeds");
@@ -60,6 +64,9 @@ void TestConfigRoundtrip() {
     Check(b.mirror_story_progress == true, "mirror_story_progress preserved");
     Check(b.player_name == "Jin_P2", "player_name preserved");
     Check(b.enemy_hp_scale > 2.24f && b.enemy_hp_scale < 2.26f, "enemy_hp_scale preserved");
+    Check(b.skip_intro == false, "skip_intro preserved");
+    Check(b.cutscene_fast_forward == false, "cutscene_fast_forward preserved");
+    Check(b.cutscene_ff_scale > 12.4f && b.cutscene_ff_scale < 12.6f, "cutscene_ff_scale preserved");
 
     DeleteFileW(tmp_ini.c_str());
 }
@@ -397,6 +404,33 @@ void TestPsnSessionStore() {
           "Host marks Guest joined and queues m:players:created push event");
 }
 
+void TestCutsceneSkip() {
+    std::printf("[Suite] Intro skip patch & monotonic cutscene fast-forward clock\n");
+    // Exact bytes from GhostOfTsushima.exe v1053.9.1110.1020 at RVA 0x005A22D5
+    uint8_t code[] = {
+        0x90, 0x90,
+        0x83, 0xF8, 0x02, 0x74, 0x12,
+        0x48, 0x8D, 0x4B, 0x38,
+        0x48, 0x8D, 0x15, 0x63, 0x58, 0xB9, 0x00,
+        0xE8, 0x76, 0xCC, 0xF1, 0xFF,
+        0xEB, 0x6F,
+        0x90
+    };
+    size_t patch_off = 0;
+    Check(gotcoop::PatchIntroSkipBuffer(code, sizeof(code), &patch_off), "patches intro splash branch");
+    Check(patch_off == 5 && code[5] == 0xEB && code[6] == 0x12, "patched je +0x12 to jmp +0x12");
+    Check(!gotcoop::PatchIntroSkipBuffer(code, sizeof(code), nullptr), "refuses double-patch on intro skip bytes");
+
+    gotcoop::ScaledClock clock;
+    int64_t t0 = clock.Advance(1000, 1.0);
+    int64_t t1 = clock.Advance(1100, 1.0);
+    int64_t t2 = clock.Advance(1200, 8.0);
+    int64_t t3 = clock.Advance(1300, 1.0);
+    Check(t0 == 1000 && t1 == 1100, "1.0x clock advances 1:1");
+    Check(t2 == 1900, "8.0x clock scales delta by 8");
+    Check(t3 == 2000 && t3 >= t2, "returning to 1.0x stays strictly monotonic");
+}
+
 } // namespace
 
 int main() {
@@ -407,6 +441,7 @@ int main() {
     TestPatternScanner();
     TestIatHookRoundtrip();
     TestSteamTicketCrashPatch();
+    TestCutsceneSkip();
     TestPsnSessionStore();
     TestUdpLoopbackSession();
 

@@ -1,14 +1,45 @@
 param(
-    [switch]$Test
+    [switch]$Test,
+    [string]$Vcvars = ""
 )
 
 $ErrorActionPreference = "Stop"
 
 $Root = $PSScriptRoot
-$Vcvars = "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
-if (-not (Test-Path $Vcvars)) {
-    throw "vcvars64.bat not found at $Vcvars"
+if ([string]::IsNullOrWhiteSpace($Vcvars)) {
+    $Vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+    if (Test-Path $Vswhere) {
+        $InstallPath = & $Vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1
+        if (-not [string]::IsNullOrWhiteSpace($InstallPath)) {
+            $Candidate = Join-Path $InstallPath "VC\Auxiliary\Build\vcvars64.bat"
+            if (Test-Path $Candidate) {
+                $Vcvars = $Candidate
+            }
+        }
+    }
 }
+
+if ([string]::IsNullOrWhiteSpace($Vcvars)) {
+    $Roots = @("C:\Program Files (x86)\Microsoft Visual Studio", "C:\Program Files\Microsoft Visual Studio")
+    $Versions = @("18", "2022", "2019")
+    $Editions = @("BuildTools", "Community", "Professional", "Enterprise")
+    :search foreach ($VsRoot in $Roots) {
+        foreach ($Ver in $Versions) {
+            foreach ($Ed in $Editions) {
+                $Candidate = Join-Path $VsRoot "$Ver\$Ed\VC\Auxiliary\Build\vcvars64.bat"
+                if (Test-Path $Candidate) {
+                    $Vcvars = $Candidate
+                    break search
+                }
+            }
+        }
+    }
+}
+
+if ([string]::IsNullOrWhiteSpace($Vcvars) -or -not (Test-Path $Vcvars)) {
+    throw "vcvars64.bat not found. Pass -Vcvars <path> or install Visual Studio Build Tools / Community with C++ x64 tools."
+}
+Write-Host "[build] Using vcvars64.bat: $Vcvars" -ForegroundColor Cyan
 
 $BuildDir = Join-Path $Root "build"
 $DistDir = Join-Path $Root "dist"
@@ -30,6 +61,7 @@ $ModSrc = @(
     "$Root\src\mod\psn_session_store.cpp",
     "$Root\src\mod\psn_bridge.cpp",
     "$Root\src\mod\steam_ticket_fix.cpp",
+    "$Root\src\mod\cutscene_skip.cpp",
     "$Root\src\mod\legends_probe.cpp",
     "$Root\src\mod\session_manager.cpp",
     "$Root\src\mod\dllmain.cpp"
@@ -43,7 +75,8 @@ $TestSrc = @(
     "$Root\src\mod\iat_hook.cpp",
     "$Root\src\mod\save_redirect.cpp",
     "$Root\src\mod\psn_session_store.cpp",
-    "$Root\src\mod\steam_ticket_fix.cpp"
+    "$Root\src\mod\steam_ticket_fix.cpp",
+    "$Root\src\mod\cutscene_skip.cpp"
 )
 $LiveDualSrc = @(
     "$Root\tests\live_dual_test.cpp",
@@ -71,7 +104,7 @@ cl.exe $CxxFlags /Fo"$BuildDir\launcher\\" $(Join-Quoted ($CommonSrc + $Launcher
 if errorlevel 1 exit /b 1
 
 echo [build] Compiling test_core.exe...
-cl.exe $CxxFlags /Fo"$BuildDir\test\\" $(Join-Quoted ($CommonSrc + $NetSrc + $TestSrc)) /Fe:"$BuildDir\test_core.exe" /link ws2_32.lib
+cl.exe $CxxFlags /Fo"$BuildDir\test\\" $(Join-Quoted ($CommonSrc + $NetSrc + $TestSrc)) /Fe:"$BuildDir\test_core.exe" /link ws2_32.lib user32.lib
 if errorlevel 1 exit /b 1
 
 echo [build] Compiling live_dual_test.exe...
@@ -87,8 +120,13 @@ if ($LASTEXITCODE -ne 0) {
     throw "Build failed with exit code $LASTEXITCODE"
 }
 
-# Copy default config and 2-PC setup guide into self-contained dist/
-Copy-Item -Force (Join-Path $Root "got_coop.ini.default") (Join-Path $DistDir "got_coop.ini")
+# Copy default template without overwriting an existing dist\got_coop.ini
+$DefaultIniSrc = Join-Path $Root "got_coop.ini.default"
+Copy-Item -Force $DefaultIniSrc (Join-Path $DistDir "got_coop.ini.default")
+$DistIni = Join-Path $DistDir "got_coop.ini"
+if (-not (Test-Path $DistIni)) {
+    Copy-Item -Force $DefaultIniSrc $DistIni
+}
 if (Test-Path (Join-Path $Root "docs\SETUP_2_PCS.md")) {
     Copy-Item -Force (Join-Path $Root "docs\SETUP_2_PCS.md") (Join-Path $DistDir "SETUP_2_PCS.md")
 }

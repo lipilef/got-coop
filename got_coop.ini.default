@@ -29,3 +29,6 @@ auto_pull_cutscenes=1
 auto_pull_fast_travel=1
 enemy_hp_scale=1.5
 mirror_story_progress=0
+skip_intro=1
+cutscene_fast_forward=1
+cutscene_ff_scale=8.0

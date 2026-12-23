@@ -156,6 +156,13 @@ bool CoopConfig::LoadFromFile(const std::wstring& path) {
                 if (parsed >= 0.5f && parsed <= 5.0f) enemy_hp_scale = parsed;
             } else if (key == "mirror_story_progress") {
                 mirror_story_progress = ParseBool(val, mirror_story_progress);
+            } else if (key == "skip_intro") {
+                skip_intro = ParseBool(val, skip_intro);
+            } else if (key == "cutscene_fast_forward") {
+                cutscene_fast_forward = ParseBool(val, cutscene_fast_forward);
+            } else if (key == "cutscene_ff_scale") {
+                float parsed = static_cast<float>(std::strtod(val.c_str(), nullptr));
+                if (parsed >= 2.0f && parsed <= 20.0f) cutscene_ff_scale = parsed;
             }
         }
     }
@@ -199,6 +206,9 @@ bool CoopConfig::SaveToFile(const std::wstring& path) const {
     ss << "auto_pull_fast_travel=" << (auto_pull_fast_travel ? 1 : 0) << "\n";
     ss << "enemy_hp_scale=" << enemy_hp_scale << "\n";
     ss << "mirror_story_progress=" << (mirror_story_progress ? 1 : 0) << "\n";
+    ss << "skip_intro=" << (skip_intro ? 1 : 0) << "\n";
+    ss << "cutscene_fast_forward=" << (cutscene_fast_forward ? 1 : 0) << "\n";
+    ss << "cutscene_ff_scale=" << cutscene_ff_scale << "\n";
 
     std::string content = ss.str();
     out.write(content.data(), static_cast<std::streamsize>(content.size()));
