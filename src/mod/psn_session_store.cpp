@@ -40,6 +40,36 @@ std::string TrimAscii(const std::string& s) {
     return s.substr(start, end - start);
 }
 
+std::string Base64UrlEncode(const std::string& input) {
+    static constexpr char kAlphabet[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    std::string out;
+    out.reserve(((input.size() + 2) / 3) * 4);
+    size_t i = 0;
+    while (i + 2 < input.size()) {
+        uint32_t n = (static_cast<uint32_t>(static_cast<unsigned char>(input[i])) << 16) |
+                     (static_cast<uint32_t>(static_cast<unsigned char>(input[i + 1])) << 8) |
+                     static_cast<uint32_t>(static_cast<unsigned char>(input[i + 2]));
+        out.push_back(kAlphabet[(n >> 18) & 0x3Fu]);
+        out.push_back(kAlphabet[(n >> 12) & 0x3Fu]);
+        out.push_back(kAlphabet[(n >> 6) & 0x3Fu]);
+        out.push_back(kAlphabet[n & 0x3Fu]);
+        i += 3;
+    }
+    if (i < input.size()) {
+        uint32_t n = static_cast<uint32_t>(static_cast<unsigned char>(input[i])) << 16;
+        if (i + 1 < input.size()) {
+            n |= static_cast<uint32_t>(static_cast<unsigned char>(input[i + 1])) << 8;
+        }
+        out.push_back(kAlphabet[(n >> 18) & 0x3Fu]);
+        out.push_back(kAlphabet[(n >> 12) & 0x3Fu]);
+        if (i + 1 < input.size()) {
+            out.push_back(kAlphabet[(n >> 6) & 0x3Fu]);
+        }
+    }
+    return out;
+}
+
 std::string JsonUnescapeBasic(const std::string& raw) {
     std::string out;
     out.reserve(raw.size());
@@ -303,9 +333,18 @@ PsnSessionStore::HttpResult PsnSessionStore::HandleRequest(
 
     // 7. Crossplay web manager /v1/authorize
     if (lp.find("/v1/authorize") != std::string::npos) {
-        const long long now_sec = static_cast<long long>(std::time(nullptr));
-        const long long exp_sec = now_sec + 86400LL;
-        res.response_json = "{\"token\":\"gotcoop.local.session.token\",\"iat\":" +
+        const int32_t now_sec = static_cast<int32_t>(std::time(nullptr));
+        const int32_t exp_sec = now_sec + 86400;
+        const std::string header_json = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}"; // 27 bytes -> zero padding
+        std::string payload_json = "{\"iat\":" + std::to_string(now_sec) +
+                                   ",\"exp\":" + std::to_string(exp_sec) + "}";
+        while ((payload_json.size() % 3) != 0) {
+            payload_json.push_back(' ');
+        }
+        // Exactly 2 dots (3 parts): GhostOfTsushima.exe+0x7CCB73 splits into a fixed 3-element stack array.
+        const std::string jwt = Base64UrlEncode(header_json) + "." +
+                                Base64UrlEncode(payload_json) + ".gotcoopsig";
+        res.response_json = "{\"token\":\"" + jwt + "\",\"iat\":" +
                             std::to_string(now_sec) + ",\"exp\":" +
                             std::to_string(exp_sec) + "}";
         return res;

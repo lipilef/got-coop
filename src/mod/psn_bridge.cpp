@@ -1019,9 +1019,13 @@ BOOL WINAPI HookWinHttpSendRequest(
     }
 
     if (intercepted) {
+        const bool is_auth = ToLowerA(path).find("/v1/authorize") != std::string::npos;
+        const std::string req_log = is_auth
+                                        ? ("<redacted auth body, " + std::to_string(req_body.size()) + "B>")
+                                        : MakeLogPreview(req_body, 256);
         GOT_LOG_INFO("winhttp", "Emulated %s https://%s%s req='%s' -> 200 (%zuB) resp='%s'",
                      method.c_str(), host.c_str(), path.c_str(),
-                     MakeLogPreview(req_body, 256).c_str(),
+                     req_log.c_str(),
                      resp_body.size(),
                      MakeLogPreview(resp_body, 256).c_str());
         if (sender_copy && !signal_json.empty()) {

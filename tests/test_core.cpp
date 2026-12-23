@@ -306,12 +306,29 @@ void TestPsnSessionStore() {
               "{\"onlineStatus\":\"online\",\"inContext\":true}]}",
           "basicPresences JSON uses boolean inContext:true for each ID");
 
-    // 5. cpwebmgr /v1/authorize returns token, iat, exp
+    // 5. cpwebmgr /v1/authorize returns valid 3-part Base64URL JWT (2 dots), iat, exp
     auto auth_res = host.HandleRequest("POST", "winhttp", "/v1/authorize?env=prod", "{}");
-    Check(auth_res.response_json.find("\"token\":\"gotcoop.local.session.token\"") != std::string::npos &&
+    std::string jwt = gotcoop::PsnSessionStore::ExtractJsonStringField(auth_res.response_json, "token");
+    size_t dot1 = jwt.find('.');
+    size_t dot2 = (dot1 != std::string::npos) ? jwt.find('.', dot1 + 1) : std::string::npos;
+    size_t dot3 = (dot2 != std::string::npos) ? jwt.find('.', dot2 + 1) : std::string::npos;
+    bool three_parts = (dot1 != std::string::npos && dot1 > 0 &&
+                        dot2 != std::string::npos && dot2 > dot1 + 1 &&
+                        dot3 == std::string::npos && dot2 + 1 < jwt.size());
+    std::string jwt_payload = three_parts ? jwt.substr(dot1 + 1, dot2 - dot1 - 1) : "";
+    bool payload_b64url = !jwt_payload.empty() && (jwt_payload.size() % 4 == 0);
+    for (char c : jwt_payload) {
+        bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                  (c >= '0' && c <= '9') || c == '-' || c == '_';
+        if (!ok) {
+            payload_b64url = false;
+            break;
+        }
+    }
+    Check(three_parts && payload_b64url &&
               auth_res.response_json.find("\"iat\":") != std::string::npos &&
               auth_res.response_json.find("\"exp\":") != std::string::npos,
-          "/v1/authorize returns token, iat, and exp");
+          "/v1/authorize returns 3-part Base64URL JWT (2 dots), iat, and exp");
 
     // 6. Session create + customData1 sync from Host to Guest (sessionId len <= 36)
     const std::string custom_sid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
