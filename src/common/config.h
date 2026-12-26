@@ -46,10 +46,21 @@ struct CoopConfig {
     bool auto_pull_cutscenes = true;
     bool auto_pull_fast_travel = true;
     float enemy_hp_scale = 1.5f;
-    bool mirror_story_progress = false;
+    bool mirror_story_progress = true;
+    bool preserve_guest_loadout = true;
+    bool sync_cutscene_ff = true;
     bool skip_intro = true;
     bool cutscene_fast_forward = true;
     float cutscene_ff_scale = 8.0f;
+
+    // [AdaptiveSync]
+    bool adaptive_sync_enabled = true;
+    bool enable_fec = true;
+    float combat_tick_hz = 60.0f;
+
+    // [Overlay]
+    bool overlay_enabled = true;
+    bool overlay_show_telemetry = true;
 
     static CoopConfig Defaults();
     bool LoadFromFile(const std::wstring& path);

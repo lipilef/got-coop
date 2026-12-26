@@ -21,8 +21,11 @@ struct AnchorProbeResult {
 };
 
 // Scans the live GhostOfTsushima.exe module in memory and returns diagnostic RVAs/xrefs
-// for Legends netcode, PSN signaling, Steam interfaces, and the 4 Story island getters.
+// for Legends netcode, PSN signaling, Steam interfaces, Story Mode hooks, and island getters.
 std::vector<AnchorProbeResult> RunLegendsProbe(HMODULE game_module);
+
+// Looks up a single anchor result by key; returns nullptr if absent.
+const AnchorProbeResult* FindAnchorByKey(const std::vector<AnchorProbeResult>& results, const char* key);
 
 // Logs probe summary cleanly via Logger (which forwards over IPC to Launcher).
 void LogLegendsProbeReport(HMODULE game_module);

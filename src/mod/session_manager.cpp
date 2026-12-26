@@ -19,6 +19,18 @@ uint64_t SteadyNowMs() {
     return static_cast<uint64_t>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
 }
 
+uint64_t SteadyNowUs() {
+    using namespace std::chrono;
+    return static_cast<uint64_t>(duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count());
+}
+
+std::wstring ResolveSaveRootDir(const CoopConfig& cfg) {
+    wchar_t docs[MAX_PATH]{};
+    DWORD n = GetEnvironmentVariableW(L"USERPROFILE", docs, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return L".\\got-coop-saves";
+    return std::wstring(docs) + L"\\Documents\\Ghost of Tsushima DIRECTOR'S CUT\\" + cfg.save_subdir;
+}
+
 } // namespace
 
 SessionManager::~SessionManager() {
@@ -57,6 +69,8 @@ void SessionManager::Start(
 void SessionManager::Stop() {
     if (!running_.exchange(false)) return;
     SetPsnSignalSender(nullptr);
+    coordinator_.Shutdown();
+    engine_adapter_.ShutdownHooks();
     transport_.Close();
     ipc_.Stop();
     Logger::Instance().SetSink(nullptr);
@@ -99,12 +113,26 @@ void SessionManager::ServiceLoop() {
 
     ApplyAutoStart();
 
+    engine_adapter_.InitializeHooks(game_module_, cfg_.friendly_fire, cfg_.legends_revive, cfg_.coop_duels);
+    coordinator_.Initialize(cfg_, &engine_adapter_, ResolveSaveRootDir(cfg_), GetCurrentProcessId());
+    last_tick_us_ = SteadyNowUs();
+
+    HANDLE wait_timer = CreateWaitableTimerExW(
+        nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+
     while (running_.load()) {
+        const uint64_t now_us = SteadyNowUs();
+        const float dt_sec = static_cast<float>(std::min<uint64_t>(100000, now_us - last_tick_us_)) * 1e-6f;
+        last_tick_us_ = now_us;
+
         {
             std::lock_guard<std::recursive_mutex> lock(cmd_mutex_);
-            transport_.Poll([this](const PacketHeader& hdr, const uint8_t* payload) {
+            transport_.Poll([this, now_us](const PacketHeader& hdr, const uint8_t* payload) {
                 HandleIncomingPacket(hdr, payload);
+                coordinator_.HandlePacket(hdr, payload, now_us, transport_);
             });
+            const auto stats = transport_.GetStats();
+            coordinator_.Tick(dt_sec, now_us, stats, stats.state == ConnectionState::Connected, transport_);
         }
 
         uint64_t now = SteadyNowMs();
@@ -145,7 +173,17 @@ void SessionManager::ServiceLoop() {
             PushStatusToIpc();
             last_status_ms_ = now;
         }
-        Sleep(16);
+        if (wait_timer) {
+            LARGE_INTEGER due{};
+            due.QuadPart = -80000LL; // 8ms high-resolution wait (~125Hz polling ceiling for 60Hz combat)
+            SetWaitableTimer(wait_timer, &due, 0, nullptr, nullptr, FALSE);
+            WaitForSingleObject(wait_timer, 12);
+        } else {
+            Sleep(8);
+        }
+    }
+    if (wait_timer) {
+        CloseHandle(wait_timer);
     }
 }
 
@@ -157,6 +195,9 @@ void SessionManager::HandleIncomingPacket(const PacketHeader& hdr, const uint8_t
         std::string id_sig = BuildLocalPsnIdentitySignal();
         if (!id_sig.empty()) {
             transport_.Send(PacketType::PsnSessionSignal, id_sig.data(), id_sig.size(), true);
+        }
+        if (cfg_.mirror_story_progress) {
+            coordinator_.TriggerSaveSnapshotSend(transport_);
         }
         rules_synced_.store(true);
     } else if (ptype == PacketType::HelloAck && cfg_.role == Role::Guest) {
@@ -174,7 +215,10 @@ void SessionManager::HandleIncomingPacket(const PacketHeader& hdr, const uint8_t
         cfg_.auto_pull_cutscenes = rules.auto_pull_cutscenes != 0;
         cfg_.auto_pull_fast_travel = rules.auto_pull_fast_travel != 0;
         cfg_.mirror_story_progress = rules.mirror_story_progress != 0;
+        cfg_.preserve_guest_loadout = rules.preserve_guest_loadout != 0;
+        cfg_.sync_cutscene_ff = rules.sync_cutscene_ff != 0;
         cfg_.enemy_hp_scale = rules.enemy_hp_scale;
+        coordinator_.ApplyConfig(cfg_);
         rules_synced_.store(true);
         GOT_LOG_INFO("session", "Synced Host rules: ff=%d revive=%d duels=%d cutscenes=%d ft=%d hpScale=%.2f",
                      rules.friendly_fire, rules.legends_revive, rules.coop_duels,
@@ -193,6 +237,8 @@ void SessionManager::SendGameplayRules() {
     rules.auto_pull_cutscenes = cfg_.auto_pull_cutscenes ? 1 : 0;
     rules.auto_pull_fast_travel = cfg_.auto_pull_fast_travel ? 1 : 0;
     rules.mirror_story_progress = cfg_.mirror_story_progress ? 1 : 0;
+    rules.preserve_guest_loadout = cfg_.preserve_guest_loadout ? 1 : 0;
+    rules.sync_cutscene_ff = cfg_.sync_cutscene_ff ? 1 : 0;
     rules.enemy_hp_scale = cfg_.enemy_hp_scale;
     transport_.Send(PacketType::GameplayConfigSync, &rules, sizeof(rules), true);
 }
@@ -231,8 +277,16 @@ void SessionManager::HandleIpcCommand(const std::string& line) {
 
     GOT_LOG_INFO("ipc", "Command received: %s", body.c_str());
 
-    if (cmd == "scan") {
-        LogLegendsProbeReport(game_module_);
+    if (cmd == "scan" || cmd == "probe_hooks") {
+        engine_adapter_.RunLiveCalibrationProbe();
+    } else if (cmd == "warp") {
+        std::lock_guard<std::recursive_mutex> lock(cmd_mutex_);
+        coordinator_.RequestWarpToHost(transport_);
+    } else if (cmd == "sync_story") {
+        std::lock_guard<std::recursive_mutex> lock(cmd_mutex_);
+        coordinator_.TriggerSaveSnapshotSend(transport_);
+    } else if (cmd == "toggle_hud") {
+        coordinator_.ToggleTelemetryHud();
     } else if (cmd == "ping") {
         std::lock_guard<std::recursive_mutex> lock(cmd_mutex_);
         if (transport_.SendPing()) {
@@ -304,6 +358,7 @@ void SessionManager::HandleIpcCommand(const std::string& line) {
         CoopConfig updated = cfg_;
         if (updated.LoadFromFile(ini_path_)) {
             cfg_ = updated;
+            coordinator_.ApplyConfig(cfg_);
             SetCutsceneFastForwardConfig(cfg_.cutscene_fast_forward, cfg_.cutscene_ff_scale);
             GOT_LOG_INFO("core", "Reloaded config from %s", WideToUtf8(ini_path_).c_str());
             if (cfg_.role == Role::Host && transport_.GetStats().state == ConnectionState::Connected) {

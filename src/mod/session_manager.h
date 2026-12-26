@@ -2,6 +2,8 @@
 
 #include "../common/config.h"
 #include "../common/ipc.h"
+#include "../coop/coop_coordinator.h"
+#include "../coop/got_engine_hooks.h"
 #include "../net/hybrid_transport.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -43,12 +45,15 @@ private:
     CoopConfig cfg_;
     HybridTransport transport_;
     IpcClient ipc_;
+    GotEngineAdapter engine_adapter_;
+    CoopCoordinator coordinator_;
 
     std::atomic<bool> running_{false};
     std::atomic<bool> rules_synced_{false};
     std::thread worker_;
     std::recursive_mutex cmd_mutex_;
     uint64_t last_status_ms_ = 0;
+    uint64_t last_tick_us_ = 0;
     uint64_t last_steam_retry_ms_ = 0;
     uint64_t last_guest_reconnect_ms_ = 0;
     bool steam_ready_logged_ = false;

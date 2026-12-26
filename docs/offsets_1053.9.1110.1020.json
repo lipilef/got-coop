@@ -1,5 +1,5 @@
 {
-  "binary": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Ghost of Tsushima DIRECTOR'S CUT\\GhostOfTsushima.exe",
+  "binary": "d:\\SteamLibrary\\steamapps\\common\\Ghost of Tsushima DIRECTOR'S CUT\\GhostOfTsushima.exe",
   "version": "1053.9.1110.1020",
   "size_bytes": 29413840,
   "image_base": "0x0000000140000000",
@@ -123,7 +123,8 @@
       "string_rvas": [
         "0x012B7E18"
       ],
-      "xrefs": []
+      "xrefs": [],
+      "data_xrefs": []
     },
     "sce_pspc_init": {
       "text": "scePsPcInitialize",
@@ -136,15 +137,25 @@
           "xref_rva": "0x005445A5",
           "xref_va": "0x00000001405445A5",
           "ins_bytes": "4C 8D 05 6C DC BE 00 48 8D 15 A1 DB BE 00 48 8B",
+          "aob_wildcard": "4C 8D 05 ?? ?? ?? ?? 48 8D 15 ?? ?? ?? ?? 48 8B C8 4C 8B 10",
           "func_rva": "0x005444CA",
           "func_prologue": "48 89 BC 24 C8 00 00 00 48 89 44 24 50 33 FF 48 8D 05 F4 DC",
+          "func_aob": "48 89 BC 24 C8 00 00 00 48 89 44 24 50 33 FF 48 8D 05 ?? ?? ?? ?? 48 89",
           "string_rva": "0x01132218"
         },
         {
           "xref_rva": "0x00D1D360",
           "xref_va": "0x0000000140D1D360",
           "ins_bytes": "4C 8D 05 B9 B9 59 00 66 0F 1F 84 00 00 00 00 00",
+          "aob_wildcard": "4C 8D 05 ?? ?? ?? ?? 66 0F 1F 84 00 00 00 00 00 48 8B 48 08",
           "string_rva": "0x012B8D20"
+        }
+      ],
+      "data_xrefs": [
+        {
+          "section": ".rdata",
+          "ref_rva": "0x012B7E60",
+          "target_rva": "0x012B8D20"
         }
       ]
     },
@@ -158,7 +169,15 @@
           "xref_rva": "0x00D1D360",
           "xref_va": "0x0000000140D1D360",
           "ins_bytes": "4C 8D 05 B9 B9 59 00 66 0F 1F 84 00 00 00 00 00",
+          "aob_wildcard": "4C 8D 05 ?? ?? ?? ?? 66 0F 1F 84 00 00 00 00 00 48 8B 48 08",
           "string_rva": "0x012B8D20"
+        }
+      ],
+      "data_xrefs": [
+        {
+          "section": ".rdata",
+          "ref_rva": "0x012B7E60",
+          "target_rva": "0x012B8D20"
         }
       ]
     },
@@ -167,14 +186,22 @@
       "string_rvas": [
         "0x012B7E38"
       ],
-      "xrefs": []
+      "xrefs": [],
+      "data_xrefs": []
     },
     "sce_pspc_terminate": {
       "text": "scePsPcTerminate",
       "string_rvas": [
         "0x012BA1D0"
       ],
-      "xrefs": []
+      "xrefs": [],
+      "data_xrefs": [
+        {
+          "section": ".rdata",
+          "ref_rva": "0x012B8710",
+          "target_rva": "0x012BA1D0"
+        }
+      ]
     },
     "sce_pspc_collection": {
       "text": "scePsPcSetDeviceDataCollectionSetting",
@@ -186,7 +213,15 @@
           "xref_rva": "0x00D289D3",
           "xref_va": "0x0000000140D289D3",
           "ins_bytes": "48 8D 0D 0E 18 59 00 FF D0 48 83 3D 34 01 7E 02",
+          "aob_wildcard": "48 8D 0D ?? ?? ?? ?? FF D0 48 83 3D 34 01 7E 02 00 75 07 BF",
           "string_rva": "0x012BA1E8"
+        }
+      ],
+      "data_xrefs": [
+        {
+          "section": ".rdata",
+          "ref_rva": "0x012B8720",
+          "target_rva": "0x012BA1E8"
         }
       ]
     },
@@ -195,56 +230,64 @@
       "string_rvas": [
         "0x012BAF50"
       ],
-      "xrefs": []
+      "xrefs": [],
+      "data_xrefs": []
     },
     "psn_session_created": {
       "text": "psn:sessionManager:playerSession:created",
       "string_rvas": [
         "0x01131844"
       ],
-      "xrefs": []
+      "xrefs": [],
+      "data_xrefs": []
     },
     "psn_leader_updated": {
       "text": "psn:sessionManager:ps:leader:updated",
       "string_rvas": [
         "0x011318A4"
       ],
-      "xrefs": []
+      "xrefs": [],
+      "data_xrefs": []
     },
     "psn_non_psn_leader": {
       "text": "psn:sessionManager:ps:nonPsnLeader:updated",
       "string_rvas": [
         "0x011318D4"
       ],
-      "xrefs": []
+      "xrefs": [],
+      "data_xrefs": []
     },
     "psn_players_created": {
       "text": "psn:sessionManager:ps:m:players:created",
       "string_rvas": [
         "0x01131934"
       ],
-      "xrefs": []
+      "xrefs": [],
+      "data_xrefs": []
     },
     "psn_players_deleted": {
       "text": "psn:sessionManager:ps:m:players:deleted",
       "string_rvas": [
         "0x01131904"
       ],
-      "xrefs": []
+      "xrefs": [],
+      "data_xrefs": []
     },
     "psn_session_message": {
       "text": "psn:sessionManager:ps:sessionMessage:created",
       "string_rvas": [
         "0x01131964"
       ],
-      "xrefs": []
+      "xrefs": [],
+      "data_xrefs": []
     },
     "psn_invitations": {
       "text": "psn:sessionManager:ps:invitations:created",
       "string_rvas": [
         "0x0113199C"
       ],
-      "xrefs": []
+      "xrefs": [],
+      "data_xrefs": []
     },
     "npweb_spage": {
       "text": "CNpwebRequest::SPage",
@@ -256,67 +299,120 @@
           "xref_rva": "0x0002F26D",
           "xref_va": "0x000000014002F26D",
           "ins_bytes": "48 8D 05 54 27 10 01 48 C7 44 24 38 08 00 00 00",
+          "aob_wildcard": "48 8D 05 ?? ?? ?? ?? 48 C7 44 24 38 08 00 00 00 48 8D 0D AC",
           "func_rva": "0x0002F260",
           "func_prologue": "48 83 EC 58 48 C7 44 24 40 08 02 00 00 48 8D 05 54 27 10 01",
+          "func_aob": "48 83 EC 58 48 C7 44 24 40 08 02 00 00 48 8D 05 ?? ?? ?? ?? 48 C7 44 24",
           "string_rva": "0x011319C8"
         }
-      ]
+      ],
+      "data_xrefs": []
     },
     "usermgr_cpp": {
       "text": "d:\\g1\\code\\ne\\usermgr.cpp",
       "string_rvas": [
         "0x011314CC"
       ],
-      "xrefs": []
+      "xrefs": [],
+      "data_xrefs": []
     },
     "network_manager": {
       "text": "NetworkManager",
       "string_rvas": [
         "0x01125BD8"
       ],
-      "xrefs": []
+      "xrefs": [],
+      "data_xrefs": [
+        {
+          "section": ".rdata",
+          "ref_rva": "0x01125370",
+          "target_rva": "0x01125BD8"
+        }
+      ]
     },
     "network_snapshots": {
       "text": "NetworkSnapshots",
       "string_rvas": [
         "0x01125BF8"
       ],
-      "xrefs": []
+      "xrefs": [],
+      "data_xrefs": [
+        {
+          "section": ".rdata",
+          "ref_rva": "0x01125380",
+          "target_rva": "0x01125BF8"
+        }
+      ]
     },
     "network_dyn_dirty": {
       "text": "NetworkDynDirty",
       "string_rvas": [
         "0x01125C10"
       ],
-      "xrefs": []
+      "xrefs": [],
+      "data_xrefs": [
+        {
+          "section": ".rdata",
+          "ref_rva": "0x01125388",
+          "target_rva": "0x01125C10"
+        }
+      ]
     },
     "prediction_manager": {
       "text": "PredictionManager",
       "string_rvas": [
         "0x01125E38"
       ],
-      "xrefs": []
+      "xrefs": [],
+      "data_xrefs": [
+        {
+          "section": ".rdata",
+          "ref_rva": "0x011254C0",
+          "target_rva": "0x01125E38"
+        }
+      ]
     },
     "np_signaling": {
       "text": "NpSignaling",
       "string_rvas": [
         "0x01125E70"
       ],
-      "xrefs": []
+      "xrefs": [],
+      "data_xrefs": [
+        {
+          "section": ".rdata",
+          "ref_rva": "0x011254E0",
+          "target_rva": "0x01125E70"
+        }
+      ]
     },
     "ps_net": {
       "text": "PSNet",
       "string_rvas": [
         "0x01125734"
       ],
-      "xrefs": []
+      "xrefs": [],
+      "data_xrefs": [
+        {
+          "section": ".rdata",
+          "ref_rva": "0x011250B0",
+          "target_rva": "0x01125734"
+        }
+      ]
     },
     "legends_manager": {
       "text": "LEGENDS_MANAGER",
       "string_rvas": [
         "0x01169B10"
       ],
-      "xrefs": []
+      "xrefs": [],
+      "data_xrefs": [
+        {
+          "section": ".data",
+          "ref_rva": "0x017B8EE8",
+          "target_rva": "0x01169B10"
+        }
+      ]
     },
     "legends_arena": {
       "text": "LEGENDS_ARENA",
@@ -328,57 +424,82 @@
           "xref_rva": "0x0018FAF7",
           "xref_va": "0x000000014018FAF7",
           "ins_bytes": "48 8D 05 E2 2B 0F 01 48 89 05 63 14 6D 01 48 C7",
+          "aob_wildcard": "48 8D 05 ?? ?? ?? ?? 48 89 05 ?? ?? ?? ?? 48 C7 05 60 14 6D",
           "func_rva": "0x000E7070",
           "func_prologue": "40 56 57 B8 A8 E8 06 00 E8 13 34 C3 00 48 2B E0 BA 40 00 00",
+          "func_aob": "40 56 57 B8 A8 E8 ?? ?? ?? ?? 34 C3 00 48 2B E0 BA 40 00 00 00 33 C9 E8",
           "string_rva": "0x012826E0"
         },
         {
           "xref_rva": "0x0022FACD",
           "xref_va": "0x000000014022FACD",
           "ins_bytes": "48 8D 05 0C 2C 05 01 48 89 05 CD AE 66 01 48 C7",
+          "aob_wildcard": "48 8D 05 ?? ?? ?? ?? 48 89 05 ?? ?? ?? ?? 48 C7 05 CA AE 66",
           "func_rva": "0x000E7070",
           "func_prologue": "40 56 57 B8 A8 E8 06 00 E8 13 34 C3 00 48 2B E0 BA 40 00 00",
+          "func_aob": "40 56 57 B8 A8 E8 ?? ?? ?? ?? 34 C3 00 48 2B E0 BA 40 00 00 00 33 C9 E8",
           "string_rva": "0x012826E0"
         },
         {
           "xref_rva": "0x00269FA7",
           "xref_va": "0x0000000140269FA7",
           "ins_bytes": "48 8D 05 32 87 01 01 48 89 05 F3 5D 64 01 48 C7",
+          "aob_wildcard": "48 8D 05 ?? ?? ?? ?? 48 89 05 ?? ?? ?? ?? 48 C7 05 F0 5D 64",
           "func_rva": "0x000E7070",
           "func_prologue": "40 56 57 B8 A8 E8 06 00 E8 13 34 C3 00 48 2B E0 BA 40 00 00",
+          "func_aob": "40 56 57 B8 A8 E8 ?? ?? ?? ?? 34 C3 00 48 2B E0 BA 40 00 00 00 33 C9 E8",
           "string_rva": "0x012826E0"
         },
         {
           "xref_rva": "0x002A1A0C",
           "xref_va": "0x00000001402A1A0C",
           "ins_bytes": "48 8D 05 CD 0C FE 00 48 89 05 86 1D 62 01 48 C7",
+          "aob_wildcard": "48 8D 05 ?? ?? ?? ?? 48 89 05 ?? ?? ?? ?? 48 C7 05 83 1D 62",
           "func_rva": "0x000E7070",
           "func_prologue": "40 56 57 B8 A8 E8 06 00 E8 13 34 C3 00 48 2B E0 BA 40 00 00",
+          "func_aob": "40 56 57 B8 A8 E8 ?? ?? ?? ?? 34 C3 00 48 2B E0 BA 40 00 00 00 33 C9 E8",
           "string_rva": "0x012826E0"
         },
         {
           "xref_rva": "0x002EA586",
           "xref_va": "0x00000001402EA586",
           "ins_bytes": "48 8D 05 53 81 F9 00 48 89 05 24 34 5F 01 48 C7",
+          "aob_wildcard": "48 8D 05 ?? ?? ?? ?? 48 89 05 ?? ?? ?? ?? 48 C7 05 21 34 5F",
           "func_rva": "0x000E7070",
           "func_prologue": "40 56 57 B8 A8 E8 06 00 E8 13 34 C3 00 48 2B E0 BA 40 00 00",
+          "func_aob": "40 56 57 B8 A8 E8 ?? ?? ?? ?? 34 C3 00 48 2B E0 BA 40 00 00 00 33 C9 E8",
           "string_rva": "0x012826E0"
         }
-      ]
+      ],
+      "data_xrefs": []
     },
     "legends_wormhole": {
       "text": "LEGENDS_WORMHOLE",
       "string_rvas": [
         "0x01165D20"
       ],
-      "xrefs": []
+      "xrefs": [],
+      "data_xrefs": [
+        {
+          "section": ".data",
+          "ref_rva": "0x017B8580",
+          "target_rva": "0x01165D20"
+        }
+      ]
     },
     "coop_boundary_volume": {
       "text": "COOP_BOUNDARY_VOLUME",
       "string_rvas": [
         "0x01166638"
       ],
-      "xrefs": []
+      "xrefs": [],
+      "data_xrefs": [
+        {
+          "section": ".data",
+          "ref_rva": "0x017B86B8",
+          "target_rva": "0x01166638"
+        }
+      ]
     },
     "island_izuhara": {
       "text": "IzuharaIsland",
@@ -390,9 +511,11 @@
           "xref_rva": "0x0082F998",
           "xref_va": "0x000000014082F998",
           "ins_bytes": "48 8D 05 99 94 96 00 C3 48 8D 05 2D B4 95 00 C3",
+          "aob_wildcard": "48 8D 05 ?? ?? ?? ?? C3 48 8D 05 ?? ?? ?? ?? C3 48 8D 05 A9",
           "string_rva": "0x01198E38"
         }
-      ]
+      ],
+      "data_xrefs": []
     },
     "island_toyotama": {
       "text": "ToyotamaIsland",
@@ -404,9 +527,11 @@
           "xref_rva": "0x0082F9C8",
           "xref_va": "0x000000014082F9C8",
           "ins_bytes": "48 8D 05 79 94 96 00 C3 48 8D 05 31 B4 95 00 C3",
+          "aob_wildcard": "48 8D 05 ?? ?? ?? ?? C3 48 8D 05 ?? ?? ?? ?? C3 48 8D 05 49",
           "string_rva": "0x01198E48"
         }
-      ]
+      ],
+      "data_xrefs": []
     },
     "island_kamiagata": {
       "text": "KamiagataIsland",
@@ -418,9 +543,11 @@
           "xref_rva": "0x0082F9A8",
           "xref_va": "0x000000014082F9A8",
           "ins_bytes": "48 8D 05 A9 94 96 00 C3 48 8D 05 41 B4 95 00 C3",
+          "aob_wildcard": "48 8D 05 ?? ?? ?? ?? C3 48 8D 05 ?? ?? ?? ?? C3 81 F9 00 80",
           "string_rva": "0x01198E58"
         }
-      ]
+      ],
+      "data_xrefs": []
     },
     "island_iki": {
       "text": "IkiIsland",
@@ -432,9 +559,11 @@
           "xref_rva": "0x0082FA28",
           "xref_va": "0x000000014082FA28",
           "ins_bytes": "48 8D 05 39 94 96 00 C3 48 8D 05 09 B4 95 00 C3",
+          "aob_wildcard": "48 8D 05 ?? ?? ?? ?? C3 48 8D 05 ?? ?? ?? ?? C3 F0 F8 82 00",
           "string_rva": "0x01198E68"
         }
-      ]
+      ],
+      "data_xrefs": []
     },
     "steam_net_sockets_012": {
       "text": "SteamNetworkingSockets012",
@@ -446,11 +575,14 @@
           "xref_rva": "0x00407EE1",
           "xref_va": "0x0000000140407EE1",
           "ins_bytes": "48 8D 15 A8 B6 CF 00 FF 15 72 5A CF 00 48 89 03",
+          "aob_wildcard": "48 8D 15 ?? ?? ?? ?? FF 15 72 5A CF 00 48 89 03 48 83 C4 20",
           "func_rva": "0x00407ED0",
           "func_prologue": "40 53 48 83 EC 20 48 8B D9 FF 15 91 5A CF 00 8B C8 48 8D 15",
+          "func_aob": "40 53 48 83 EC 20 48 8B D9 FF 15 91 5A CF 00 8B C8 48 8D 15 ?? ?? ?? ??",
           "string_rva": "0x01103590"
         }
-      ]
+      ],
+      "data_xrefs": []
     },
     "steam_net_utils_004": {
       "text": "SteamNetworkingUtils004",
@@ -462,11 +594,14 @@
           "xref_rva": "0x00407F11",
           "xref_va": "0x0000000140407F11",
           "ins_bytes": "48 8D 15 98 B6 CF 00 FF 15 42 5A CF 00 48 89 03",
+          "aob_wildcard": "48 8D 15 ?? ?? ?? ?? FF 15 42 5A CF 00 48 89 03 48 83 C4 20",
           "func_rva": "0x00407F00",
           "func_prologue": "40 53 48 83 EC 20 48 8B D9 FF 15 61 5A CF 00 8B C8 48 8D 15",
+          "func_aob": "40 53 48 83 EC 20 48 8B D9 FF 15 61 5A CF 00 8B C8 48 8D 15 ?? ?? ?? ??",
           "string_rva": "0x011035B0"
         }
-      ]
+      ],
+      "data_xrefs": []
     },
     "steam_user_023": {
       "text": "SteamUser023",
@@ -478,11 +613,14 @@
           "xref_rva": "0x00407FD1",
           "xref_va": "0x0000000140407FD1",
           "ins_bytes": "48 8D 15 88 B4 CF 00 FF 15 82 59 CF 00 48 89 03",
+          "aob_wildcard": "48 8D 15 ?? ?? ?? ?? FF 15 82 59 CF 00 48 89 03 48 83 C4 20",
           "func_rva": "0x00407FC0",
           "func_prologue": "40 53 48 83 EC 20 48 8B D9 FF 15 A1 59 CF 00 8B C8 48 8D 15",
+          "func_aob": "40 53 48 83 EC 20 48 8B D9 FF 15 A1 59 CF 00 8B C8 48 8D 15 ?? ?? ?? ??",
           "string_rva": "0x01103460"
         }
-      ]
+      ],
+      "data_xrefs": []
     },
     "steam_friends_017": {
       "text": "SteamFriends017",
@@ -494,11 +632,364 @@
           "xref_rva": "0x00407E81",
           "xref_va": "0x0000000140407E81",
           "ins_bytes": "48 8D 15 E8 B5 CF 00 FF 15 D2 5A CF 00 48 89 03",
+          "aob_wildcard": "48 8D 15 ?? ?? ?? ?? FF 15 D2 5A CF 00 48 89 03 48 83 C4 20",
           "func_rva": "0x00407E70",
           "func_prologue": "40 53 48 83 EC 20 48 8B D9 FF 15 F1 5A CF 00 8B C8 48 8D 15",
+          "func_aob": "40 53 48 83 EC 20 48 8B D9 FF 15 F1 5A CF 00 8B C8 48 8D 15 ?? ?? ?? ??",
           "string_rva": "0x01103470"
         }
+      ],
+      "data_xrefs": []
+    },
+    "savegames_root": {
+      "text": "savegames:",
+      "string_rvas": [
+        "0x01117DC8"
+      ],
+      "xrefs": [
+        {
+          "xref_rva": "0x00472D03",
+          "xref_va": "0x0000000140472D03",
+          "ins_bytes": "4C 8D 05 BE 50 CA 00 48 8D 15 3F 51 CA 00 48 8B",
+          "aob_wildcard": "4C 8D 05 ?? ?? ?? ?? 48 8D 15 ?? ?? ?? ?? 48 8B CB 41 FF 52",
+          "func_rva": "0x00472A90",
+          "func_prologue": "48 89 5C 24 10 48 89 74 24 18 55 57 41 56 48 8D AC 24 70 FE",
+          "func_aob": "48 89 5C 24 10 48 89 74 24 18 55 57 41 56 48 8D AC 24 70 FE FF FF 48 81",
+          "string_rva": "0x01117DC8"
+        }
+      ],
+      "data_xrefs": []
+    },
+    "skip_cutscene": {
+      "text": "SkipCutscene",
+      "string_rvas": [
+        "0x01171C68"
+      ],
+      "xrefs": [
+        {
+          "xref_rva": "0x0083211C",
+          "xref_va": "0x000000014083211C",
+          "ins_bytes": "48 8D 05 45 FB 93 00 C3 81 F9 00 20 00 00 7F 4A",
+          "aob_wildcard": "48 8D 05 ?? ?? ?? ?? C3 81 F9 00 20 00 00 7F 4A 74 40 81 F9",
+          "string_rva": "0x01171C68"
+        }
+      ],
+      "data_xrefs": [
+        {
+          "section": ".data",
+          "ref_rva": "0x017BBA88",
+          "target_rva": "0x01171C68"
+        }
       ]
+    },
+    "warp_checkpoint": {
+      "text": "WARP_TO_CHECKPOINT",
+      "string_rvas": [
+        "0x01287678"
+      ],
+      "xrefs": [
+        {
+          "xref_rva": "0x001EE30C",
+          "xref_va": "0x00000001401EE30C",
+          "ins_bytes": "48 8D 05 65 93 09 01 48 89 05 D6 4C 69 01 B8 10",
+          "aob_wildcard": "48 8D 05 ?? ?? ?? ?? 48 89 05 ?? ?? ?? ?? B8 10 00 00 00 48",
+          "func_rva": "0x000E7070",
+          "func_prologue": "40 56 57 B8 A8 E8 06 00 E8 13 34 C3 00 48 2B E0 BA 40 00 00",
+          "func_aob": "40 56 57 B8 A8 E8 ?? ?? ?? ?? 34 C3 00 48 2B E0 BA 40 00 00 00 33 C9 E8",
+          "string_rva": "0x01287678"
+        }
+      ],
+      "data_xrefs": []
+    },
+    "try_fast_travel": {
+      "text": "TRY_FAST_TRAVEL",
+      "string_rvas": [
+        "0x01282F08"
+      ],
+      "xrefs": [
+        {
+          "xref_rva": "0x00197753",
+          "xref_va": "0x0000000140197753",
+          "ins_bytes": "48 8D 05 AE B7 0E 01 48 89 05 2F C5 6C 01 B8 10",
+          "aob_wildcard": "48 8D 05 ?? ?? ?? ?? 48 89 05 ?? ?? ?? ?? B8 10 00 00 00 48",
+          "func_rva": "0x000E7070",
+          "func_prologue": "40 56 57 B8 A8 E8 06 00 E8 13 34 C3 00 48 2B E0 BA 40 00 00",
+          "func_aob": "40 56 57 B8 A8 E8 ?? ?? ?? ?? 34 C3 00 48 2B E0 BA 40 00 00 00 33 C9 E8",
+          "string_rva": "0x01282F08"
+        }
+      ],
+      "data_xrefs": []
+    },
+    "enable_revive": {
+      "text": "EnableRevive",
+      "string_rvas": [
+        "0x011982B0"
+      ],
+      "xrefs": [
+        {
+          "xref_rva": "0x00830C55",
+          "xref_va": "0x0000000140830C55",
+          "ins_bytes": "48 8D 05 54 76 96 00 C3 48 8D 05 5C 76 96 00 C3",
+          "aob_wildcard": "48 8D 05 ?? ?? ?? ?? C3 48 8D 05 ?? ?? ?? ?? C3 48 8D 05 AC",
+          "string_rva": "0x011982B0"
+        }
+      ],
+      "data_xrefs": []
+    },
+    "hero_need_revive": {
+      "text": "HeroNeedRevive",
+      "string_rvas": [
+        "0x01162978"
+      ],
+      "xrefs": [
+        {
+          "xref_rva": "0x0082D395",
+          "xref_va": "0x000000014082D395",
+          "ins_bytes": "48 8D 05 DC 55 93 00 C3 48 8D 05 40 C0 8F 00 C3",
+          "aob_wildcard": "48 8D 05 ?? ?? ?? ?? C3 48 8D 05 ?? ?? ?? ?? C3 83 F9 40 7F",
+          "string_rva": "0x01162978"
+        }
+      ],
+      "data_xrefs": [
+        {
+          "section": ".data",
+          "ref_rva": "0x017B77B8",
+          "target_rva": "0x01162978"
+        }
+      ]
+    },
+    "is_being_revived": {
+      "text": "IS_BEING_REVIVED",
+      "string_rvas": [
+        "0x01281CA8"
+      ],
+      "xrefs": [
+        {
+          "xref_rva": "0x00183A81",
+          "xref_va": "0x0000000140183A81",
+          "ins_bytes": "48 8D 05 20 E2 0F 01 48 89 05 B9 8E 6D 01 48 C7",
+          "aob_wildcard": "48 8D 05 ?? ?? ?? ?? 48 89 05 ?? ?? ?? ?? 48 C7 05 B6 8E 6D",
+          "func_rva": "0x000E7070",
+          "func_prologue": "40 56 57 B8 A8 E8 06 00 E8 13 34 C3 00 48 2B E0 BA 40 00 00",
+          "func_aob": "40 56 57 B8 A8 E8 ?? ?? ?? ?? 34 C3 00 48 2B E0 BA 40 00 00 00 33 C9 E8",
+          "string_rva": "0x01281CA8"
+        }
+      ],
+      "data_xrefs": []
+    },
+    "max_revive_time": {
+      "text": "MAX_REVIVE_TIME",
+      "string_rvas": [
+        "0x01281C58"
+      ],
+      "xrefs": [
+        {
+          "xref_rva": "0x00183639",
+          "xref_va": "0x0000000140183639",
+          "ins_bytes": "48 8D 05 18 E6 0F 01 48 89 05 69 91 6D 01 48 C7",
+          "aob_wildcard": "48 8D 05 ?? ?? ?? ?? 48 89 05 ?? ?? ?? ?? 48 C7 05 66 91 6D",
+          "func_rva": "0x000E7070",
+          "func_prologue": "40 56 57 B8 A8 E8 06 00 E8 13 34 C3 00 48 2B E0 BA 40 00 00",
+          "func_aob": "40 56 57 B8 A8 E8 ?? ?? ?? ?? 34 C3 00 48 2B E0 BA 40 00 00 00 33 C9 E8",
+          "string_rva": "0x01281C58"
+        }
+      ],
+      "data_xrefs": []
+    },
+    "closest_remote_hero_dist": {
+      "text": "CLOSEST_REMOTE_HERO_DISTANCE",
+      "string_rvas": [
+        "0x01295840"
+      ],
+      "xrefs": [
+        {
+          "xref_rva": "0x00325E4B",
+          "xref_va": "0x0000000140325E4B",
+          "ins_bytes": "48 8D 05 EE F9 F6 00 48 89 05 07 D2 5C 01 48 C7",
+          "aob_wildcard": "48 8D 05 ?? ?? ?? ?? 48 89 05 ?? ?? ?? ?? 48 C7 05 04 D2 5C",
+          "func_rva": "0x000E7070",
+          "func_prologue": "40 56 57 B8 A8 E8 06 00 E8 13 34 C3 00 48 2B E0 BA 40 00 00",
+          "func_aob": "40 56 57 B8 A8 E8 ?? ?? ?? ?? 34 C3 00 48 2B E0 BA 40 00 00 00 33 C9 E8",
+          "string_rva": "0x01295840"
+        }
+      ],
+      "data_xrefs": []
+    },
+    "duel_arena": {
+      "text": "CDuelArena",
+      "string_rvas": [
+        "0x011737D0"
+      ],
+      "xrefs": [],
+      "data_xrefs": [
+        {
+          "section": ".data",
+          "ref_rva": "0x017BD900",
+          "target_rva": "0x011737D0"
+        }
+      ]
+    },
+    "duel_npc_comp": {
+      "text": "CDuelNpcComponent",
+      "string_rvas": [
+        "0x011736A0"
+      ],
+      "xrefs": [],
+      "data_xrefs": [
+        {
+          "section": ".data",
+          "ref_rva": "0x017BD8A0",
+          "target_rva": "0x011736A0"
+        }
+      ]
+    },
+    "complete_duel": {
+      "text": "CompleteDuel",
+      "string_rvas": [
+        "0x0115EDD8"
+      ],
+      "xrefs": [],
+      "data_xrefs": [
+        {
+          "section": ".data",
+          "ref_rva": "0x017B6148",
+          "target_rva": "0x0115EDD8"
+        }
+      ]
+    },
+    "standoff_comp": {
+      "text": "CStandoffComponent",
+      "string_rvas": [
+        "0x011737A0",
+        "0x01213EDC"
+      ],
+      "xrefs": [],
+      "data_xrefs": [
+        {
+          "section": ".data",
+          "ref_rva": "0x017BD8F0",
+          "target_rva": "0x011737A0"
+        }
+      ]
+    },
+    "standoff_helper": {
+      "text": "CStandoffHelper",
+      "string_rvas": [
+        "0x01147DA0"
+      ],
+      "xrefs": [
+        {
+          "xref_rva": "0x00735CA5",
+          "xref_va": "0x0000000140735CA5",
+          "ins_bytes": "4C 8D 05 F4 20 A1 00 45 33 C9 84 C9 74 3A C7 44",
+          "aob_wildcard": "4C 8D 05 ?? ?? ?? ?? 45 33 C9 84 C9 74 3A C7 44 24 48 FF 00",
+          "func_rva": "0x00735C70",
+          "func_prologue": "40 57 48 83 EC 30 8B 81 A0 00 00 00 48 8B F9 3B C2 0F 84 AF",
+          "func_aob": "40 57 48 83 EC 30 8B 81 A0 00 00 00 48 8B F9 3B C2 0F 84 AF 01 00 00 83",
+          "string_rva": "0x01147DA0"
+        },
+        {
+          "xref_rva": "0x00739A72",
+          "xref_va": "0x0000000140739A72",
+          "ins_bytes": "4C 8D 05 27 E3 A0 00 0F B6 44 24 42 45 33 C9 0F",
+          "aob_wildcard": "4C 8D 05 ?? ?? ?? ?? 0F B6 44 24 42 45 33 C9 0F B6 4C 24 41",
+          "func_rva": "0x0073981B",
+          "func_prologue": "49 89 5B 10 49 89 73 18 49 89 7B E8 4D 89 7B D8 41 0F 29 7B",
+          "func_aob": "49 89 5B 10 49 89 73 18 49 89 7B E8 ?? ?? ?? ?? 41 0F 29 7B B8 45 0F 29",
+          "string_rva": "0x01147DA0"
+        },
+        {
+          "xref_rva": "0x00739CA0",
+          "xref_va": "0x0000000140739CA0",
+          "ins_bytes": "4C 8D 05 F9 E0 A0 00 0F B6 44 24 4A 45 33 C9 0F",
+          "aob_wildcard": "4C 8D 05 ?? ?? ?? ?? 0F B6 44 24 4A 45 33 C9 0F B6 4C 24 49",
+          "func_rva": "0x0073981B",
+          "func_prologue": "49 89 5B 10 49 89 73 18 49 89 7B E8 4D 89 7B D8 41 0F 29 7B",
+          "func_aob": "49 89 5B 10 49 89 73 18 49 89 7B E8 ?? ?? ?? ?? 41 0F 29 7B B8 45 0F 29",
+          "string_rva": "0x01147DA0"
+        }
+      ],
+      "data_xrefs": []
+    },
+    "hero_cpp": {
+      "text": "d:\\g1\\code\\ne\\hero.cpp:6495",
+      "string_rvas": [
+        "0x0121564C"
+      ],
+      "xrefs": [],
+      "data_xrefs": []
+    },
+    "hero_cpp_2": {
+      "text": "d:\\g1\\code\\ne\\hero.cpp:12577",
+      "string_rvas": [
+        "0x0121585C"
+      ],
+      "xrefs": [],
+      "data_xrefs": []
+    },
+    "storycomp_cpp": {
+      "text": "d:\\g1\\code\\ne\\storycomp.cpp:2102",
+      "string_rvas": [
+        "0x01213CAC"
+      ],
+      "xrefs": [],
+      "data_xrefs": []
+    },
+    "standoff_cpp": {
+      "text": "d:\\g1\\code\\ne\\standoff.cpp:5538",
+      "string_rvas": [
+        "0x01147D54"
+      ],
+      "xrefs": [],
+      "data_xrefs": []
+    },
+    "squad_cpp": {
+      "text": "d:\\g1\\code\\ne\\squad.cpp:14479",
+      "string_rvas": [
+        "0x0122B94C"
+      ],
+      "xrefs": [],
+      "data_xrefs": []
+    },
+    "polycut_cpp": {
+      "text": "d:\\g1\\code\\ne\\polycut.cpp:2083",
+      "string_rvas": [
+        "0x01147624"
+      ],
+      "xrefs": [],
+      "data_xrefs": []
+    },
+    "converse_cpp": {
+      "text": "d:\\g1\\code\\ne\\converse.cpp:4653",
+      "string_rvas": [
+        "0x0126FF9C"
+      ],
+      "xrefs": [],
+      "data_xrefs": []
+    },
+    "vehicle_cpp": {
+      "text": "d:\\g1\\code\\ne\\vehicle.cpp:264",
+      "string_rvas": [
+        "0x0127268C"
+      ],
+      "xrefs": [],
+      "data_xrefs": []
+    },
+    "itemcontainer_cpp": {
+      "text": "d:\\g1\\code\\ne\\itemcontainer.cpp:1831",
+      "string_rvas": [
+        "0x0122F67C"
+      ],
+      "xrefs": [],
+      "data_xrefs": []
+    },
+    "wave_cpp": {
+      "text": "d:\\g1\\code\\ne\\wave.cpp:3536",
+      "string_rvas": [
+        "0x012A853C"
+      ],
+      "xrefs": [],
+      "data_xrefs": []
     }
   }
 }

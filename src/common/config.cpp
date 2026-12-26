@@ -156,6 +156,10 @@ bool CoopConfig::LoadFromFile(const std::wstring& path) {
                 if (parsed >= 0.5f && parsed <= 5.0f) enemy_hp_scale = parsed;
             } else if (key == "mirror_story_progress") {
                 mirror_story_progress = ParseBool(val, mirror_story_progress);
+            } else if (key == "preserve_guest_loadout") {
+                preserve_guest_loadout = ParseBool(val, preserve_guest_loadout);
+            } else if (key == "sync_cutscene_ff") {
+                sync_cutscene_ff = ParseBool(val, sync_cutscene_ff);
             } else if (key == "skip_intro") {
                 skip_intro = ParseBool(val, skip_intro);
             } else if (key == "cutscene_fast_forward") {
@@ -164,6 +168,16 @@ bool CoopConfig::LoadFromFile(const std::wstring& path) {
                 float parsed = static_cast<float>(std::strtod(val.c_str(), nullptr));
                 if (parsed >= 2.0f && parsed <= 20.0f) cutscene_ff_scale = parsed;
             }
+        } else if (section == "adaptivesync") {
+            if (key == "enabled") adaptive_sync_enabled = ParseBool(val, adaptive_sync_enabled);
+            else if (key == "enable_fec") enable_fec = ParseBool(val, enable_fec);
+            else if (key == "combat_tick_hz") {
+                float parsed = static_cast<float>(std::strtod(val.c_str(), nullptr));
+                if (parsed >= 15.0f && parsed <= 120.0f) combat_tick_hz = parsed;
+            }
+        } else if (section == "overlay") {
+            if (key == "enabled") overlay_enabled = ParseBool(val, overlay_enabled);
+            else if (key == "show_telemetry") overlay_show_telemetry = ParseBool(val, overlay_show_telemetry);
         }
     }
     return true;
@@ -206,9 +220,20 @@ bool CoopConfig::SaveToFile(const std::wstring& path) const {
     ss << "auto_pull_fast_travel=" << (auto_pull_fast_travel ? 1 : 0) << "\n";
     ss << "enemy_hp_scale=" << enemy_hp_scale << "\n";
     ss << "mirror_story_progress=" << (mirror_story_progress ? 1 : 0) << "\n";
+    ss << "preserve_guest_loadout=" << (preserve_guest_loadout ? 1 : 0) << "\n";
+    ss << "sync_cutscene_ff=" << (sync_cutscene_ff ? 1 : 0) << "\n";
     ss << "skip_intro=" << (skip_intro ? 1 : 0) << "\n";
     ss << "cutscene_fast_forward=" << (cutscene_fast_forward ? 1 : 0) << "\n";
-    ss << "cutscene_ff_scale=" << cutscene_ff_scale << "\n";
+    ss << "cutscene_ff_scale=" << cutscene_ff_scale << "\n\n";
+
+    ss << "[AdaptiveSync]\n";
+    ss << "enabled=" << (adaptive_sync_enabled ? 1 : 0) << "\n";
+    ss << "enable_fec=" << (enable_fec ? 1 : 0) << "\n";
+    ss << "combat_tick_hz=" << combat_tick_hz << "\n\n";
+
+    ss << "[Overlay]\n";
+    ss << "enabled=" << (overlay_enabled ? 1 : 0) << "\n";
+    ss << "show_telemetry=" << (overlay_show_telemetry ? 1 : 0) << "\n";
 
     std::string content = ss.str();
     out.write(content.data(), static_cast<std::streamsize>(content.size()));

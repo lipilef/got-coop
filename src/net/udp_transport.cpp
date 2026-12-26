@@ -167,16 +167,40 @@ bool UdpTransport::SendPing() {
     return Send(PacketType::Ping, &ts, sizeof(ts), false);
 }
 
-bool UdpTransport::Send(PacketType type, const void* payload, size_t size, bool /*reliable*/) {
+bool UdpTransport::Send(PacketType type, const void* payload, size_t size, bool reliable) {
+    return SendLane(type, reliable ? ChannelLane::ReliableOrdered : ChannelLane::UnreliableLatest, payload, size);
+}
+
+bool UdpTransport::SendLane(PacketType type, ChannelLane lane, const void* payload, size_t size) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!has_peer_ || static_cast<SOCKET>(socket_) == INVALID_SOCKET) {
         return false;
     }
-    auto pkt = SerializePacket(type, next_seq_.fetch_add(1), payload, size);
+    if (lane == ChannelLane::ReliableBulk) {
+        rudp_.EnqueueBulk(type, payload, size);
+        return true;
+    }
+    const uint32_t seq = next_seq_.fetch_add(1);
+    auto pkt = SerializePacket(type, seq, payload, size);
     if (pkt.empty()) {
         return false;
     }
-    return SendRaw(pkt.data(), pkt.size(), peer_addr_storage_, peer_addr_len_);
+    const uint64_t now = NowMs();
+    if (lane == ChannelLane::ReliableOrdered) {
+        rudp_.TrackReliableSent(seq, type, payload, size, now);
+    }
+    const bool ok = SendRaw(pkt.data(), pkt.size(), peer_addr_storage_, peer_addr_len_);
+    if (ok && lane == ChannelLane::UnreliableDelta && type != PacketType::FecParity) {
+        std::vector<uint8_t> parity_payload;
+        if (rudp_.FeedFecSend(seq, pkt.data(), pkt.size(), parity_payload)) {
+            auto fec_pkt = SerializePacket(PacketType::FecParity, next_seq_.fetch_add(1),
+                                           parity_payload.data(), parity_payload.size());
+            if (!fec_pkt.empty()) {
+                SendRaw(fec_pkt.data(), fec_pkt.size(), peer_addr_storage_, peer_addr_len_);
+            }
+        }
+    }
+    return ok;
 }
 
 void UdpTransport::Poll(const PacketCallback& on_packet) {
@@ -196,6 +220,33 @@ void UdpTransport::Poll(const PacketCallback& on_packet) {
             auto pkt = SerializePacket(PacketType::Ping, next_seq_.fetch_add(1), &ts, sizeof(ts));
             SendRaw(pkt.data(), pkt.size(), peer_addr_storage_, peer_addr_len_);
             last_ping_ms_ = now;
+        }
+        if (state_.load() == ConnectionState::Connected && has_peer_) {
+            // Drain retransmits for expired reliable packets
+            auto resends = rudp_.CollectRetransmits(now);
+            for (const auto& r : resends) {
+                auto rpkt = SerializePacket(r.type, r.seq, r.payload.data(), r.payload.size());
+                if (!rpkt.empty()) {
+                    SendRaw(rpkt.data(), rpkt.size(), peer_addr_storage_, peer_addr_len_);
+                }
+            }
+            // Drain paced bulk lane (save snapshot chunks) without starving combat traffic
+            auto bulk = rudp_.DrainBulkForTick();
+            for (const auto& b : bulk) {
+                const uint32_t bseq = next_seq_.fetch_add(1);
+                auto bpkt = SerializePacket(b.type, bseq, b.payload.data(), b.payload.size());
+                if (!bpkt.empty()) {
+                    rudp_.TrackReliableSent(bseq, b.type, b.payload.data(), b.payload.size(), now);
+                    SendRaw(bpkt.data(), bpkt.size(), peer_addr_storage_, peer_addr_len_);
+                }
+            }
+            // Periodic selective ACK frame (~50ms)
+            if (rudp_.HasRemoteAck() && now - last_ack_ms_ >= 50) {
+                AckFramePayload ack = rudp_.BuildAckFrame();
+                auto apkt = SerializePacket(PacketType::AckFrame, next_seq_.fetch_add(1), &ack, sizeof(ack));
+                SendRaw(apkt.data(), apkt.size(), peer_addr_storage_, peer_addr_len_);
+                last_ack_ms_ = now;
+            }
         }
     }
 
@@ -230,54 +281,101 @@ void UdpTransport::Poll(const PacketCallback& on_packet) {
             continue;
         }
 
-        auto ptype = static_cast<PacketType>(hdr.type);
-        if (ptype == PacketType::Hello) {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (is_host_) {
-                std::memcpy(peer_addr_storage_, &from, sizeof(from));
-                peer_addr_len_ = from_len;
-                has_peer_ = true;
-                char ip_buf[INET_ADDRSTRLEN]{};
-                inet_ntop(AF_INET, &from.sin_addr, ip_buf, sizeof(ip_buf));
-                peer_label_ = std::string(ip_buf) + ":" + std::to_string(ntohs(from.sin_port));
-                state_.store(ConnectionState::Connected);
-                last_ping_ms_ = NowMs();
+        auto dispatch_packet = [&](const PacketHeader& hdr, const uint8_t* payload, const uint8_t* raw_bytes, size_t raw_size) {
+            auto ptype = static_cast<PacketType>(hdr.type);
+            if (ptype == PacketType::Hello) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (is_host_) {
+                    std::memcpy(peer_addr_storage_, &from, sizeof(from));
+                    peer_addr_len_ = from_len;
+                    has_peer_ = true;
+                    char ip_buf[INET_ADDRSTRLEN]{};
+                    inet_ntop(AF_INET, &from.sin_addr, ip_buf, sizeof(ip_buf));
+                    peer_label_ = std::string(ip_buf) + ":" + std::to_string(ntohs(from.sin_port));
+                    state_.store(ConnectionState::Connected);
+                    last_ping_ms_ = NowMs();
 
-                auto ack = SerializePacket(PacketType::HelloAck, next_seq_.fetch_add(1), "GOTC_ACK", 8);
-                SendRaw(ack.data(), ack.size(), peer_addr_storage_, peer_addr_len_);
-                GOT_LOG_INFO("udp", "Peer connected via UDP: %s", peer_label_.c_str());
+                    auto ack = SerializePacket(PacketType::HelloAck, next_seq_.fetch_add(1), "GOTC_ACK", 8);
+                    SendRaw(ack.data(), ack.size(), peer_addr_storage_, peer_addr_len_);
+                    GOT_LOG_INFO("udp", "Peer connected via UDP: %s", peer_label_.c_str());
+                }
+            } else if (ptype == PacketType::HelloAck) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (!is_host_) {
+                    state_.store(ConnectionState::Connected);
+                    last_ping_ms_ = NowMs();
+                    GOT_LOG_INFO("udp", "UDP handshake complete with %s", peer_label_.c_str());
+                }
+            } else if (ptype == PacketType::Ping && hdr.payload_size == sizeof(uint64_t)) {
+                uint64_t echoed = 0;
+                std::memcpy(&echoed, payload, sizeof(echoed));
+                std::lock_guard<std::mutex> lock(mutex_);
+                auto pong = SerializePacket(PacketType::Pong, next_seq_.fetch_add(1), &echoed, sizeof(echoed));
+                SendRaw(pong.data(), pong.size(), &from, from_len);
+            } else if (ptype == PacketType::Pong && hdr.payload_size == sizeof(uint64_t)) {
+                uint64_t sent_ts = 0;
+                std::memcpy(&sent_ts, payload, sizeof(sent_ts));
+                uint64_t cur = NowMs();
+                if (cur >= sent_ts) {
+                    rtt_ms_.store(static_cast<uint32_t>(cur - sent_ts));
+                }
+            } else if (ptype == PacketType::AckFrame && hdr.payload_size == sizeof(AckFramePayload)) {
+                AckFramePayload ack{};
+                std::memcpy(&ack, payload, sizeof(ack));
+                std::lock_guard<std::mutex> lock(mutex_);
+                rudp_.OnAckFrameReceived(ack, NowMs());
+                return;
+            } else if (ptype == PacketType::FecParity) {
+                std::vector<uint8_t> recovered;
+                bool did_recover = false;
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    did_recover = rudp_.FeedFecRecvParity(payload, hdr.payload_size, recovered);
+                }
+                if (did_recover && !recovered.empty()) {
+                    PacketHeader rec_hdr{};
+                    const uint8_t* rec_payload = nullptr;
+                    if (DeserializePacket(recovered.data(), recovered.size(), rec_hdr, rec_payload) && on_packet) {
+                        on_packet(rec_hdr, rec_payload);
+                    }
+                }
+                return;
+            } else if (ptype == PacketType::Disconnect) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                GOT_LOG_INFO("udp", "Peer disconnected: %s", peer_label_.c_str());
+                has_peer_ = false;
+                peer_label_.clear();
+                rudp_.Reset();
+                state_.store(is_host_ ? ConnectionState::Listening : ConnectionState::Idle);
             }
-        } else if (ptype == PacketType::HelloAck) {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (!is_host_) {
-                state_.store(ConnectionState::Connected);
-                last_ping_ms_ = NowMs();
-                GOT_LOG_INFO("udp", "UDP handshake complete with %s", peer_label_.c_str());
-            }
-        } else if (ptype == PacketType::Ping && hdr.payload_size == sizeof(uint64_t)) {
-            uint64_t echoed = 0;
-            std::memcpy(&echoed, payload, sizeof(echoed));
-            std::lock_guard<std::mutex> lock(mutex_);
-            auto pong = SerializePacket(PacketType::Pong, next_seq_.fetch_add(1), &echoed, sizeof(echoed));
-            SendRaw(pong.data(), pong.size(), &from, from_len);
-        } else if (ptype == PacketType::Pong && hdr.payload_size == sizeof(uint64_t)) {
-            uint64_t sent_ts = 0;
-            std::memcpy(&sent_ts, payload, sizeof(sent_ts));
-            uint64_t cur = NowMs();
-            if (cur >= sent_ts) {
-                rtt_ms_.store(static_cast<uint32_t>(cur - sent_ts));
-            }
-        } else if (ptype == PacketType::Disconnect) {
-            std::lock_guard<std::mutex> lock(mutex_);
-            GOT_LOG_INFO("udp", "Peer disconnected: %s", peer_label_.c_str());
-            has_peer_ = false;
-            peer_label_.clear();
-            state_.store(is_host_ ? ConnectionState::Listening : ConnectionState::Idle);
-        }
 
-        if (on_packet) {
-            on_packet(hdr, payload);
-        }
+            if (ptype == PacketType::EnemyBatchDelta && raw_bytes && raw_size > 0) {
+                std::vector<uint8_t> recovered;
+                bool did_recover = false;
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    did_recover = rudp_.FeedFecRecvData(hdr.sequence, raw_bytes, raw_size, recovered);
+                }
+                if (did_recover && !recovered.empty()) {
+                    PacketHeader rec_hdr{};
+                    const uint8_t* rec_payload = nullptr;
+                    if (DeserializePacket(recovered.data(), recovered.size(), rec_hdr, rec_payload) && on_packet) {
+                        on_packet(rec_hdr, rec_payload);
+                    }
+                }
+            }
+
+            if (ptype != PacketType::AckFrame && ptype != PacketType::FecParity) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                rudp_.OnRemotePacketReceived(hdr.sequence);
+            }
+
+            if (on_packet) {
+                on_packet(hdr, payload);
+            }
+        };
+
+        dispatch_packet(hdr, payload, buf.data(), static_cast<size_t>(recv_len));
     }
 }
 
@@ -300,6 +398,7 @@ void UdpTransport::Close() {
     is_host_ = false;
     bound_port_ = 0;
     peer_label_.clear();
+    rudp_.Reset();
     rtt_ms_.store(0);
     state_.store(ConnectionState::Idle);
 }
@@ -307,12 +406,17 @@ void UdpTransport::Close() {
 TransportStats UdpTransport::GetStats() const {
     TransportStats st{};
     st.state = state_.load();
-    st.active_backend = "udp";
+    st.active_backend = "udp+rudp_fec";
     {
         std::lock_guard<std::mutex> lock(mutex_);
         st.peer_label = peer_label_;
+        st.jitter_ms = rudp_.GetJitterMs();
+        st.packet_loss_pct = rudp_.GetPacketLossPct();
+        st.pending_reliable_bytes = rudp_.GetPendingReliableBytes();
+        st.fec_recovered = rudp_.GetFecRecoveredCount();
+        const uint32_t srtt = rudp_.GetSrttMs();
+        st.rtt_ms = (rtt_ms_.load() > 0) ? rtt_ms_.load() : srtt;
     }
-    st.rtt_ms = rtt_ms_.load();
     st.packets_sent = packets_sent_.load();
     st.packets_recv = packets_recv_.load();
     st.bytes_sent = bytes_sent_.load();

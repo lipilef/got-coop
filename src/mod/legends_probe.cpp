@@ -38,6 +38,21 @@ constexpr ProbeAnchorSpec kProbeSpecs[] = {
     {"steam_net_utils_004", "SteamNetworkingUtils004", true},
     {"steam_user_023", "SteamUser023", true},
     {"steam_friends_017", "SteamFriends017", true},
+    // Story Mode & Seamless Co-op anchors (Milestones 3 & 4)
+    {"savegames_root", "savegames:", true},
+    {"skip_cutscene", "SkipCutscene", true},
+    {"warp_checkpoint", "WARP_TO_CHECKPOINT", true},
+    {"try_fast_travel", "TRY_FAST_TRAVEL", true},
+    {"enable_revive", "EnableRevive", true},
+    {"hero_need_revive", "HeroNeedRevive", true},
+    {"is_being_revived", "IS_BEING_REVIVED", true},
+    {"max_revive_time", "MAX_REVIVE_TIME", true},
+    {"closest_remote_hero_dist", "CLOSEST_REMOTE_HERO_DISTANCE", true},
+    {"duel_arena", "CDuelArena", true},
+    {"duel_npc_comp", "CDuelNpcComponent", true},
+    {"complete_duel", "CompleteDuel", true},
+    {"standoff_comp", "CStandoffComponent", true},
+    {"standoff_helper", "CStandoffHelper", true},
 };
 
 } // namespace
@@ -65,6 +80,14 @@ std::vector<AnchorProbeResult> RunLegendsProbe(HMODULE game_module) {
         results.push_back(std::move(item));
     }
     return results;
+}
+
+const AnchorProbeResult* FindAnchorByKey(const std::vector<AnchorProbeResult>& results, const char* key) {
+    if (!key) return nullptr;
+    for (const auto& item : results) {
+        if (item.key == key) return &item;
+    }
+    return nullptr;
 }
 
 void LogLegendsProbeReport(HMODULE game_module) {

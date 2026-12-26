@@ -1,57 +1,53 @@
-# got-coop — Ghost of Tsushima DIRECTOR'S CUT Co-op (2 Players)
+# got-coop — Ghost of Tsushima DIRECTOR'S CUT Seamless Co-op (2 Players)
 
-Projeto experimental de co-op para **2 jogadores** na campanha de *Ghost of Tsushima DIRECTOR'S CUT* (PC / Steam AppID `2215430`), construído 100% em C++20/MSVC x64 (sem dependências externas) com ferramentas de engenharia reversa estática em Python.
+Projeto experimental de co-op seamless para **2 jogadores** na campanha de *Ghost of Tsushima DIRECTOR'S CUT* (PC / Steam AppID `2215430`), compilado 100% em C++20/MSVC x64 estático (`/MT`) com **MinHook v1.3.4** e **LZ4 v1.10.0** vendorizados em `third_party/` e ferramentas de engenharia reversa estática em Python.
 
-## O que este projeto é (e o status real)
+## Recursos do Marco Final
 
-Diferente de *Elden Ring* (que já tinha multiplayer no mundo aberto da campanha), *Ghost of Tsushima* isola o netcode cooperativo no modo **Legends** (`NetworkManager`, `NetworkSnapshots`, `PredictionManager`, `SteamNetworkingSockets012`) enquanto a campanha solo (`Singleplayer`) foi construída para 1 jogador local.
+- **Native Singleplayer + Replicação Híbrida (`src/coop/`)**: ambos rodam a campanha nativa; `got_coop.dll` coordena autoridade híbrida **Favor-the-Player**, sem fogo amigo, **revive estilo Legends** (30s / 3m + reload em team wipe), **duelos 2v1**, **Standoffs** (espectador protegido -> unlock no clash), **cutscenes sincronizadas** e **fast travel / `F5` Warp-to-Host**.
+- **Progressão Sincronizada + Loadout Sidecar (`src/story/`)**:
+  - **Host Save-Snapshot on Join**: compactação LZ4 + CRC32 + envio em chunks via lane bulk com backup automático em `_backup_pre_join/` e swap atômico.
+  - **Live `StoryProgressDelta`**: sincroniza Ato, ilha, missão/estágio, acampamentos liberados e POIs de forma idempotente.
+  - **Guest Personal Loadout Sidecar (`guest_loadout_sidecar.json`)**: mantém armadura, tinturas, amuletos e upgrades pessoais do Guest enquanto `ApplyActFloor` garante no mínimo as posturas/ferramentas do Ato do Host.
+- **Adaptive Sync Netcode Engine v2 (`src/net/`)**:
+  - Filas lock-free `SpscRingBuffer` + timer de alta resolução (`CreateWaitableTimerExW`).
+  - Protocolo `GOTC v2` com **4 lanes QoS**, compressão delta bit-packed, **`smallest-three` quaternions (32 bits)** e **posição fixa em 1 mm**.
+  - **RUDP + XOR FEC** (selective-ACK, SRTT/RTTVAR/Loss RFC 6298, fila bulk cadenciada e recuperação de pacote perdido em 0 RTT extra).
+  - **Steam SDR P2P** (`ConfigureConnectionLanes`, `GetConnectionRealTimeStatus`, `NoNagle | NoDelay`).
+  - **NTP Clock Sync**, taxa dinâmica (**60 / 30 / 12 Hz** + backoff de congestionamento) e **interpolação Hermite cúbica** com spring error blending.
+- **Overlay Transparente Out-of-Process Direct2D (`src/launcher/overlay_window.*`)**:
+  - Renderizado pelo `got_coop_launcher.exe` via `ID2D1DCRenderTarget` + `UpdateLayeredWindow(ULW_ALPHA)` alimentado por memória compartilhada seqlock — **0% conflito com DX12 / DLSS-G / FSR3 / Reflex**.
+- **RE Estático Profundo (`tools/re/`)**: **58/58 âncoras** de `GhostOfTsushima.exe` (`v1053.9.1110.1020`), **30 `.text` LEA xrefs**, **19 data VA refs** e AOBs wildcard em [RE_BINARY_MAP.md](docs/RE_BINARY_MAP.md).
+- **Segurança**: injeção `CREATE_SUSPENDED` sem alterar a pasta Steam, isolamento total de saves em `got-coop-saves/`, ponte PSN-less local e hooks x64 protegidos por AOB + gate fail-safe.
 
-Este repositório implementa o **Marco 1 (Fundação Completa + Ponte PSN-less)**:
+## Atalhos In-Game
 
-- **Análise estática real (`tools/re/`)** do `GhostOfTsushima.exe` (`v1053.9.1110.1020`, sem Denuvo/EAC/BattlEye) — veja [RE_BINARY_MAP.md](docs/RE_BINARY_MAP.md) e `docs/offsets_1053.9.1110.1020.json`.
-- **Launcher dedicado Win32 (`got_coop_launcher.exe`)** — inicia o jogo em `CREATE_SUSPENDED`, injeta `got_coop.dll` antes do `WinMain` (sem alterar nenhum arquivo na pasta da Steam!) e exibe console IPC em tempo real.
-- **Isolamento automático de saves (`got-coop-saves`)** — redireciona gravações de `Documents\Ghost of Tsushima DIRECTOR'S CUT\` para uma pasta separada, protegendo seu save vanilla.
-- **Ponte PSN-less local (`psn_bridge`)** — intercepta `PsPcSdk.dll` (`scePsPc*`) e chamadas `WINHTTP.dll` para endpoints da Sony/PSN, bloqueando tráfego externo e sintetizando respostas JSON locais de `sessionManager` / `playerSession` (repassando sinais ao PC 2 via P2P).
-- **Transporte híbrido (`HybridTransport`)** — suporta **IP Direto (UDP / Winsock2)** (LAN, ZeroTier, Radmin VPN, Port Forward) e **Steam P2P (`SteamNetworkingSockets012`)** usando os exports C da própria `steam_api64.dll` do jogo (AppID `2215430`).
-- **Sincronização de regras Legends + Seamless** — sem fogo amigo, revive estilo Legends, duelos 2v1, pull automático em cutscenes/fast travel e escala de HP dos inimigos configurável em `got_coop.ini`.
-
-> **Importante:** Este Marco 1 ainda **não** é um co-op jogável da campanha inteira de ponta a ponta — ele entrega a infraestrutura completa (launcher, injeção segura, isolamento de saves, rede híbrida IP + Steam, ponte PSN-less e sonda de memória em tempo de execução) necessária para avançar aos Marcos 2–4 (redirecionamento do `NetworkManager` do Legends para carregar `IzuharaIsland`, `ToyotamaIsland`, `KamiagataIsland` e `IkiIsland` + sync de entidades/missões). Veja [ROADMAP.md](docs/ROADMAP.md).
-
-## Estrutura do repositório
-
-- `src/common/` — Config INI, protocolo binário `GOTC`, logger thread-safe e IPC por Named Pipe.
-- `src/net/` — Transporte híbrido (`UdpTransport`, `SteamTransport` via `steam_api64.dll`, `HybridTransport`).
-- `src/mod/` — `got_coop.dll` (IAT hooker, `SaveRedirect`, `PsnBridge`, `LegendsProbe`, `SessionManager`).
-- `src/launcher/` — `got_coop_launcher.exe` (GUI Win32 nativa + injetor precoce `CREATE_SUSPENDED`).
-- `tools/re/` — Analisadores Python read-only para `GhostOfTsushima.exe` e arquivos `.psarc`/`DSAR`.
-- `tests/` — Testes unitários + teste real de sessão UDP loopback 2-peers (`test_core.exe`).
-- `docs/` — Arquitetura, mapa binário, roadmap e guia de configuração para 2 PCs.
+| Tecla | Função |
+| :--- | :--- |
+| `F5` | Warp manual para o Host |
+| `F6` (segurar) / `F7` (toggle) | Fast-forward de cutscenes sincronizado |
+| `F8` | Mostrar/ocultar telemetria Adaptive Sync no overlay |
+| `F9` | Sonda de calibração ao vivo e saúde dos hooks |
 
 ## Como compilar e testar
 
-Requisitos: Visual Studio BuildTools (MSVC x64) + Windows SDK.
+Requisitos: Visual Studio BuildTools / Community (MSVC x64) + Windows SDK.
 
 ```powershell
 .\build.ps1 -Test
 ```
 
-Isso gera a pasta autocontida `dist/` (compilada com CRT estático `/MT`, pronta para zipar e enviar ao PC 2):
-- `dist/got_coop_launcher.exe`
-- `dist/got_coop.dll`
-- `dist/got_coop.ini`
-- `dist/SETUP_2_PCS.md`
+Gera o pacote autocontido em `dist/` (`got_coop_launcher.exe`, `got_coop.dll`, `got_coop.ini`, `got_coop.ini.default`, `SETUP_2_PCS.md`) e executa `test_core.exe` e `test_final_milestone.exe`.
 
-Para rodar o mapeamento estático (somente leitura na pasta do jogo):
+Para regenerar o mapa binário (somente leitura):
 
 ```powershell
 python tools\re\analyze_got_exe.py
-python tools\re\inspect_psarc.py
 ```
 
-## Guia para 2 PCs (ou 2 instâncias no mesmo PC)
+## Documentação
 
-Consulte [SETUP_2_PCS.md](docs/SETUP_2_PCS.md). Para abrir 2 instâncias locais (`127.0.0.1:27060`) com saves e pipes IPC isolados no mesmo PC:
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\run_dual_local.ps1
-```
+- [ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- [ROADMAP.md](docs/ROADMAP.md)
+- [RE_BINARY_MAP.md](docs/RE_BINARY_MAP.md)
+- [SETUP_2_PCS.md](docs/SETUP_2_PCS.md)

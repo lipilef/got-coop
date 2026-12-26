@@ -61,7 +61,29 @@ constexpr int kSteamConnState_ClosedByPeer = 4;
 constexpr int kSteamConnState_ProblemDetectedLocally = 5;
 
 constexpr int kSteamNetSend_Unreliable = 0;
+constexpr int kSteamNetSend_NoNagle = 1;
+constexpr int kSteamNetSend_NoDelay = 4;
 constexpr int kSteamNetSend_Reliable = 8;
+constexpr int kSteamNetSend_UnreliableNoDelay = kSteamNetSend_Unreliable | kSteamNetSend_NoDelay | kSteamNetSend_NoNagle;
+constexpr int kSteamNetSend_ReliableNoNagle = kSteamNetSend_Reliable | kSteamNetSend_NoNagle;
+
+// Partial SteamNetConnectionRealTimeStatus_t layout (Steamworks v1.58 x64)
+struct SteamNetRealTimeStatusPartial {
+    int e_state = 0;
+    int ping_ms = 0;
+    float conn_quality_local = 0.0f;
+    float conn_quality_remote = 0.0f;
+    float out_packets_per_sec = 0.0f;
+    float out_bytes_per_sec = 0.0f;
+    float in_packets_per_sec = 0.0f;
+    float in_bytes_per_sec = 0.0f;
+    int send_rate_bytes_per_sec = 0;
+    int pending_unreliable = 0;
+    int pending_reliable = 0;
+    int sent_unacked_reliable = 0;
+    int64_t usec_queue_time = 0;
+    uint32_t reserved[16]{};
+};
 
 using FnGetSocketsV012 = void* (*)();
 using FnGetUtilsV004 = void* (*)();
@@ -79,6 +101,9 @@ using FnCloseListenSocket = bool (*)(void*, uint32_t);
 using FnSendMessageToConnection = int (*)(void*, uint32_t, const void*, uint32_t, int, int64_t*);
 using FnReceiveMessagesOnConnection = int (*)(void*, uint32_t, SteamNetworkingMessagePartial**, int);
 using FnSocketsRunCallbacks = void (*)(void*);
+using FnConfigureConnectionLanes = int (*)(void*, uint32_t, int, const int*, const uint16_t*);
+using FnGetConnectionRealTimeStatus = int (*)(void*, uint32_t, SteamNetRealTimeStatusPartial*, int, void*);
+using FnFlushMessagesOnConnection = int (*)(void*, uint32_t);
 using FnIdentityClear = void (*)(SteamNetIdentityRaw*);
 using FnIdentitySetSteamID64 = void (*)(SteamNetIdentityRaw*, uint64_t);
 using FnIdentityToString = void (*)(const SteamNetIdentityRaw*, char*, size_t);
@@ -101,6 +126,9 @@ struct SteamExports {
     FnSendMessageToConnection send_msg = nullptr;
     FnReceiveMessagesOnConnection recv_msgs = nullptr;
     FnSocketsRunCallbacks run_callbacks = nullptr;
+    FnConfigureConnectionLanes config_lanes = nullptr;
+    FnGetConnectionRealTimeStatus get_rt_status = nullptr;
+    FnFlushMessagesOnConnection flush_msgs = nullptr;
     FnIdentityClear id_clear = nullptr;
     FnIdentitySetSteamID64 id_set_steam64 = nullptr;
     FnIdentityToString id_to_string = nullptr;
@@ -145,6 +173,10 @@ bool LoadSteamExports() {
     ok &= ResolveSym(mod, "SteamAPI_SteamNetworkingIdentity_SetSteamID64", g_steam.id_set_steam64);
     ok &= ResolveSym(mod, "SteamAPI_SteamNetworkingIdentity_ToString", g_steam.id_to_string);
     ok &= ResolveSym(mod, "SteamAPI_SteamNetworkingMessage_t_Release", g_steam.msg_release);
+    // Optional Steam SDR QoS / Real-Time Telemetry exports (null-guarded at call sites)
+    ResolveSym(mod, "SteamAPI_ISteamNetworkingSockets_ConfigureConnectionLanes", g_steam.config_lanes);
+    ResolveSym(mod, "SteamAPI_ISteamNetworkingSockets_GetConnectionRealTimeStatus", g_steam.get_rt_status);
+    ResolveSym(mod, "SteamAPI_ISteamNetworkingSockets_FlushMessagesOnConnection", g_steam.flush_msgs);
 
     g_steam.resolved = ok;
     return ok;
@@ -232,12 +264,17 @@ void SteamTransport::OnConnectionStatusChanged(void* info_ptr) {
             peer_label_ = id_str;
             state_.store(ConnectionState::Connected);
             last_ping_ms_ = NowMs();
+            if (g_steam.config_lanes) {
+                static constexpr int kLanePriorities[4] = {10, 8, 6, 2};
+                static constexpr uint16_t kLaneWeights[4] = {4, 4, 2, 1};
+                g_steam.config_lanes(sockets_, conn_, 4, kLanePriorities, kLaneWeights);
+            }
             if (!is_host_) {
                 auto pkt = SerializePacket(PacketType::Hello, next_seq_.fetch_add(1));
-                SendRaw(pkt.data(), pkt.size(), kSteamNetSend_Reliable);
-                GOT_LOG_INFO("steam", "Steam P2P connected to %s (sent Hello)", peer_label_.c_str());
+                SendRaw(pkt.data(), pkt.size(), kSteamNetSend_ReliableNoNagle);
+                GOT_LOG_INFO("steam", "Steam P2P connected to %s (4 QoS lanes, sent Hello)", peer_label_.c_str());
             } else {
-                GOT_LOG_INFO("steam", "Steam P2P connected to %s", peer_label_.c_str());
+                GOT_LOG_INFO("steam", "Steam P2P connected to %s (4 QoS lanes)", peer_label_.c_str());
             }
         }
     } else if (st == kSteamConnState_ClosedByPeer || st == kSteamConnState_ProblemDetectedLocally) {
@@ -316,13 +353,27 @@ bool SteamTransport::SendPing() {
 }
 
 bool SteamTransport::Send(PacketType type, const void* payload, size_t size, bool reliable) {
+    return SendLane(type, reliable ? ChannelLane::ReliableOrdered : ChannelLane::UnreliableLatest, payload, size);
+}
+
+bool SteamTransport::SendLane(PacketType type, ChannelLane lane, const void* payload, size_t size) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!sockets_ || conn_ == 0 || state_.load() != ConnectionState::Connected) {
         return false;
     }
     auto pkt = SerializePacket(type, next_seq_.fetch_add(1), payload, size);
     if (pkt.empty()) return false;
-    return SendRaw(pkt.data(), pkt.size(), reliable ? kSteamNetSend_Reliable : kSteamNetSend_Unreliable);
+    int flags = kSteamNetSend_ReliableNoNagle;
+    if (lane == ChannelLane::UnreliableLatest || lane == ChannelLane::UnreliableDelta) {
+        flags = kSteamNetSend_UnreliableNoDelay;
+    } else if (lane == ChannelLane::ReliableBulk) {
+        flags = kSteamNetSend_Reliable;
+    }
+    const bool ok = SendRaw(pkt.data(), pkt.size(), flags);
+    if (ok && lane == ChannelLane::UnreliableLatest && g_steam.flush_msgs) {
+        g_steam.flush_msgs(sockets_, conn_);
+    }
+    return ok;
 }
 
 void SteamTransport::Poll(const PacketCallback& on_packet) {
@@ -336,8 +387,25 @@ void SteamTransport::Poll(const PacketCallback& on_packet) {
         if (state_.load() == ConnectionState::Connected && conn_ != 0 && now - last_ping_ms_ >= 2000) {
             uint64_t ts = now;
             auto pkt = SerializePacket(PacketType::Ping, next_seq_.fetch_add(1), &ts, sizeof(ts));
-            SendRaw(pkt.data(), pkt.size(), kSteamNetSend_Unreliable);
+            SendRaw(pkt.data(), pkt.size(), kSteamNetSend_UnreliableNoDelay);
             last_ping_ms_ = now;
+        }
+        if (state_.load() == ConnectionState::Connected && conn_ != 0 && g_steam.get_rt_status &&
+            now - last_rt_stats_ms_ >= 250) {
+            last_rt_stats_ms_ = now;
+            SteamNetRealTimeStatusPartial rt{};
+            if (g_steam.get_rt_status(sockets_, conn_, &rt, 0, nullptr) == 1) {
+                if (rt.ping_ms >= 0) {
+                    const uint32_t prev = rtt_ms_.load();
+                    rtt_ms_.store(static_cast<uint32_t>(rt.ping_ms));
+                    const float diff = static_cast<float>(std::abs(rt.ping_ms - static_cast<int>(prev)));
+                    jitter_ms_.store(jitter_ms_.load() * 0.75f + diff * 0.25f);
+                }
+                const float loss = std::max(0.0f, (1.0f - rt.conn_quality_local) * 100.0f);
+                packet_loss_pct_.store(loss);
+                pending_reliable_bytes_.store(static_cast<uint32_t>(std::max(0, rt.pending_reliable)));
+                bandwidth_kbps_.store((rt.out_bytes_per_sec + rt.in_bytes_per_sec) * 8.0f / 1000.0f);
+            }
         }
     }
 
@@ -417,6 +485,10 @@ TransportStats SteamTransport::GetStats() const {
         st.peer_label = peer_label_;
     }
     st.rtt_ms = rtt_ms_.load();
+    st.jitter_ms = jitter_ms_.load();
+    st.packet_loss_pct = packet_loss_pct_.load();
+    st.pending_reliable_bytes = pending_reliable_bytes_.load();
+    st.bandwidth_kbps = bandwidth_kbps_.load();
     st.packets_sent = packets_sent_.load();
     st.packets_recv = packets_recv_.load();
     st.bytes_sent = bytes_sent_.load();

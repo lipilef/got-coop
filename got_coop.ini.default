@@ -1,7 +1,7 @@
 ; Ghost of Tsushima DIRECTOR'S CUT - Co-op Config (got-coop)
 
 [Game]
-game_exe_path=C:\Program Files (x86)\Steam\steamapps\common\Ghost of Tsushima DIRECTOR'S CUT\GhostOfTsushima.exe
+game_exe_path=D:\SteamLibrary\steamapps\common\Ghost of Tsushima DIRECTOR'S CUT\GhostOfTsushima.exe
 steam_app_id=2215430
 isolate_saves=1
 save_subdir=got-coop-saves
@@ -28,7 +28,18 @@ coop_duels=1
 auto_pull_cutscenes=1
 auto_pull_fast_travel=1
 enemy_hp_scale=1.5
-mirror_story_progress=0
+mirror_story_progress=1
+preserve_guest_loadout=1
+sync_cutscene_ff=1
 skip_intro=1
 cutscene_fast_forward=1
 cutscene_ff_scale=8.0
+
+[AdaptiveSync]
+enabled=1
+enable_fec=1
+combat_tick_hz=60
+
+[Overlay]
+enabled=1
+show_telemetry=1

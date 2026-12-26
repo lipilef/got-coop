@@ -26,6 +26,7 @@ public:
     bool SendPing();
 
     bool Send(PacketType type, const void* payload, size_t size, bool reliable = true) override;
+    bool SendLane(PacketType type, ChannelLane lane, const void* payload, size_t size) override;
     void Poll(const PacketCallback& on_packet) override;
     void Close() override;
     TransportStats GetStats() const override;
@@ -57,7 +58,12 @@ private:
     std::atomic<uint64_t> packets_recv_{0};
     std::atomic<uint64_t> bytes_sent_{0};
     std::atomic<uint64_t> bytes_recv_{0};
+    std::atomic<float> jitter_ms_{0.0f};
+    std::atomic<float> packet_loss_pct_{0.0f};
+    std::atomic<uint32_t> pending_reliable_bytes_{0};
+    std::atomic<float> bandwidth_kbps_{0.0f};
     uint64_t last_ping_ms_ = 0;
+    uint64_t last_rt_stats_ms_ = 0;
 
     mutable std::mutex mutex_;
 };

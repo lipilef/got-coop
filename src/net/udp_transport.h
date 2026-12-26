@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rudp_reliability.h"
 #include "transport.h"
 
 #include <atomic>
@@ -19,6 +20,7 @@ public:
     bool SendPing();
 
     bool Send(PacketType type, const void* payload, size_t size, bool reliable = true) override;
+    bool SendLane(PacketType type, ChannelLane lane, const void* payload, size_t size) override;
     void Poll(const PacketCallback& on_packet) override;
     void Close() override;
     TransportStats GetStats() const override;
@@ -51,6 +53,8 @@ private:
 
     uint64_t last_hello_ms_ = 0;
     uint64_t last_ping_ms_ = 0;
+    uint64_t last_ack_ms_ = 0;
+    RudpReliability rudp_;
     mutable std::mutex mutex_;
 };
 

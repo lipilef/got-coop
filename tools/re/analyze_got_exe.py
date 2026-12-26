@@ -13,9 +13,10 @@ import struct
 import sys
 from pathlib import Path
 
-DEFAULT_GAME_EXE = Path(
-    r"C:\Program Files (x86)\Steam\steamapps\common\Ghost of Tsushima DIRECTOR'S CUT\GhostOfTsushima.exe"
-)
+DEFAULT_GAME_EXES = [
+    Path(r"d:\SteamLibrary\steamapps\common\Ghost of Tsushima DIRECTOR'S CUT\GhostOfTsushima.exe"),
+    Path(r"C:\Program Files (x86)\Steam\steamapps\common\Ghost of Tsushima DIRECTOR'S CUT\GhostOfTsushima.exe"),
+]
 
 ANCHORS: list[tuple[str, str]] = [
     ("pspc_sdk_dll", "PsPcSdk.dll"),
@@ -52,6 +53,31 @@ ANCHORS: list[tuple[str, str]] = [
     ("steam_net_utils_004", "SteamNetworkingUtils004"),
     ("steam_user_023", "SteamUser023"),
     ("steam_friends_017", "SteamFriends017"),
+    # Story Mode & Seamless Co-op anchors (Milestones 3 & 4)
+    ("savegames_root", "savegames:"),
+    ("skip_cutscene", "SkipCutscene"),
+    ("warp_checkpoint", "WARP_TO_CHECKPOINT"),
+    ("try_fast_travel", "TRY_FAST_TRAVEL"),
+    ("enable_revive", "EnableRevive"),
+    ("hero_need_revive", "HeroNeedRevive"),
+    ("is_being_revived", "IS_BEING_REVIVED"),
+    ("max_revive_time", "MAX_REVIVE_TIME"),
+    ("closest_remote_hero_dist", "CLOSEST_REMOTE_HERO_DISTANCE"),
+    ("duel_arena", "CDuelArena"),
+    ("duel_npc_comp", "CDuelNpcComponent"),
+    ("complete_duel", "CompleteDuel"),
+    ("standoff_comp", "CStandoffComponent"),
+    ("standoff_helper", "CStandoffHelper"),
+    ("hero_cpp", r"d:\g1\code\ne\hero.cpp:6495"),
+    ("hero_cpp_2", r"d:\g1\code\ne\hero.cpp:12577"),
+    ("storycomp_cpp", r"d:\g1\code\ne\storycomp.cpp:2102"),
+    ("standoff_cpp", r"d:\g1\code\ne\standoff.cpp:5538"),
+    ("squad_cpp", r"d:\g1\code\ne\squad.cpp:14479"),
+    ("polycut_cpp", r"d:\g1\code\ne\polycut.cpp:2083"),
+    ("converse_cpp", r"d:\g1\code\ne\converse.cpp:4653"),
+    ("vehicle_cpp", r"d:\g1\code\ne\vehicle.cpp:264"),
+    ("itemcontainer_cpp", r"d:\g1\code\ne\itemcontainer.cpp:1831"),
+    ("wave_cpp", r"d:\g1\code\ne\wave.cpp:3536"),
 ]
 
 
@@ -202,6 +228,68 @@ def find_exact_cstr_rvas(pe: PEImage, text: str) -> list[int]:
     return sub
 
 
+def wildcard_aob(raw: bytes) -> str:
+    """Wildcards 4-byte RIP-relative displacements (LEA/MOV/CMP) and E8/E9 rel32 targets."""
+    out = [f"{b:02X}" for b in raw]
+    i = 0
+    n = len(raw)
+    while i < n:
+        b = raw[i]
+        # CALL/JMP rel32
+        if b in (0xE8, 0xE9) and i + 5 <= n:
+            for k in range(1, 5):
+                out[i + k] = "??"
+            i += 5
+            continue
+        # REX.W/WR + LEA/MOV/CMP/TEST [rip+disp32]
+        if b in (0x48, 0x4C, 0x44, 0x49) and i + 7 <= n and raw[i + 1] in (0x8D, 0x8B, 0x89, 0x3B, 0x85):
+            modrm = raw[i + 2]
+            if (modrm & 0xC7) == 0x05:
+                for k in range(3, 7):
+                    out[i + k] = "??"
+                i += 7
+                continue
+        i += 1
+    return " ".join(out)
+
+
+def scan_data_va_xrefs(pe: PEImage, target_rvas: set[int]) -> dict[int, list[dict]]:
+    """Scan .rdata and .data for 8-byte little-endian VA pointers referencing anchor strings."""
+    if not target_rvas:
+        return {}
+    va_to_rva = {pe.image_base + r: r for r in target_rvas}
+    va_min = min(va_to_rva.keys())
+    va_max = max(va_to_rva.keys())
+    results: dict[int, list[dict]] = {r: [] for r in target_rvas}
+
+    for sec_name in (".rdata", ".data"):
+        sec = pe.get_section(sec_name)
+        if not sec:
+            continue
+        raw_start = sec["raw_ptr"]
+        raw_size = sec["raw_size"] - (sec["raw_size"] % 8)
+        sec_va = sec["va"]
+        buf = memoryview(pe.data)[raw_start : raw_start + raw_size]
+        for off in range(0, raw_size, 8):
+            ptr = struct.unpack_from("<Q", buf, off)[0]
+            if ptr < va_min or ptr > va_max:
+                continue
+            target_rva = va_to_rva.get(ptr)
+            if target_rva is None:
+                continue
+            if len(results[target_rva]) >= 4:
+                continue
+            ref_rva = sec_va + off
+            results[target_rva].append(
+                {
+                    "section": sec_name,
+                    "ref_rva": f"0x{ref_rva:08X}",
+                    "target_rva": f"0x{target_rva:08X}",
+                }
+            )
+    return results
+
+
 def scan_rip_relative_lea_xrefs(pe: PEImage, target_rvas: set[int]) -> dict[int, list[dict]]:
     """
     Scan .text for RIP-relative x64 LEA (48/4C 8D <mod=00,rm=101> disp32)
@@ -259,16 +347,19 @@ def scan_rip_relative_lea_xrefs(pe: PEImage, target_rvas: set[int]) -> dict[int,
         ins_rva = text_va + off
         func_rva = find_func_start(ins_rva)
         sig_bytes = bytes(buf[off : min(off + 16, raw_size)]).hex(" ").upper()
+        aob_bytes = wildcard_aob(bytes(buf[off : min(off + 20, raw_size)]))
         entry: dict = {
             "xref_rva": f"0x{ins_rva:08X}",
             "xref_va": f"0x{pe.image_base + ins_rva:016X}",
             "ins_bytes": sig_bytes,
+            "aob_wildcard": aob_bytes,
         }
         if func_rva is not None:
             f_off = pe.rva_to_off(func_rva)
-            prologue = pe.data[f_off : f_off + 20].hex(" ").upper() if f_off is not None else ""
+            prologue_raw = pe.data[f_off : f_off + 24] if f_off is not None else b""
             entry["func_rva"] = f"0x{func_rva:08X}"
-            entry["func_prologue"] = prologue
+            entry["func_prologue"] = prologue_raw[:20].hex(" ").upper()
+            entry["func_aob"] = wildcard_aob(prologue_raw)
         results[target].append(entry)
 
     return results
@@ -287,20 +378,26 @@ def build_report(exe_path: Path, out_dir: Path) -> dict:
 
     print(f"[RE] Scanning .text ({pe.get_section('.text')['raw_size']:,} bytes) for {len(all_target_rvas)} anchor RVAs...")
     xrefs_map = scan_rip_relative_lea_xrefs(pe, all_target_rvas)
+    print(f"[RE] Scanning .rdata/.data 8-byte VA pointer tables...")
+    data_xrefs_map = scan_data_va_xrefs(pe, all_target_rvas)
 
     anchors_out: dict[str, dict] = {}
     for key, text in ANCHORS:
         rvas = anchor_rvas[key]
         found_xrefs: list[dict] = []
+        found_data_xrefs: list[dict] = []
         for r in rvas:
             for x in xrefs_map.get(r, []):
                 xcopy = dict(x)
                 xcopy["string_rva"] = f"0x{r:08X}"
                 found_xrefs.append(xcopy)
+            for dx in data_xrefs_map.get(r, []):
+                found_data_xrefs.append(dx)
         anchors_out[key] = {
             "text": text,
             "string_rvas": [f"0x{r:08X}" for r in rvas],
             "xrefs": found_xrefs[:8],
+            "data_xrefs": found_data_xrefs[:4],
         }
 
     key_import_dlls = ["steam_api64.dll", "WINHTTP.dll", "WS2_32.dll", "KERNEL32.dll", "VERSION.dll", "SHELL32.dll"]
@@ -366,27 +463,34 @@ def build_report(exe_path: Path, out_dir: Path) -> dict:
             "",
             "## Âncoras de Rede, PSN e Legends (Strings + Xrefs RIP-relativos)",
             "",
-            "| Chave | String | String RVA(s) | Xrefs `.text` | Primeiro Função (RVA) |",
-            "| :--- | :--- | :--- | ---: | :--- |",
+            "| Chave | String | String RVA(s) | `.text` LEA | Data VA Refs | Primeira Função (RVA) |",
+            "| :--- | :--- | :--- | ---: | ---: | :--- |",
         ]
     )
 
     for key, info in anchors_out.items():
         rvas_s = ", ".join(f"`{r}`" for r in info["string_rvas"][:2]) or "—"
         first_func = f"`{info['xrefs'][0]['func_rva']}`" if info["xrefs"] and "func_rva" in info["xrefs"][0] else "—"
-        lines.append(f"| `{key}` | `{info['text']}` | {rvas_s} | {len(info['xrefs'])} | {first_func} |")
+        lines.append(
+            f"| `{key}` | `{info['text']}` | {rvas_s} | {len(info['xrefs'])} | {len(info['data_xrefs'])} | {first_func} |"
+        )
 
-    lines.extend(["", "## Detalhes de Prólogos para Assinaturas (AOB)", ""])
+    lines.extend(["", "## Detalhes de Prólogos e AOBs Wildcard", ""])
     for key, info in anchors_out.items():
-        if not info["xrefs"]:
+        if not info["xrefs"] and not info["data_xrefs"]:
             continue
-        x = info["xrefs"][0]
         lines.append(f"### `{key}` (`{info['text']}`)")
-        lines.append(f"- String RVA: `{x['string_rva']}`")
-        lines.append(f"- Xref RVA: `{x['xref_rva']}` (`{x['ins_bytes']}`)")
-        if "func_rva" in x:
-            lines.append(f"- Function RVA: `{x['func_rva']}`")
-            lines.append(f"- Prologue: `{x['func_prologue']}`")
+        if info["xrefs"]:
+            x = info["xrefs"][0]
+            lines.append(f"- String RVA: `{x['string_rva']}`")
+            lines.append(f"- Xref RVA: `{x['xref_rva']}` (`{x['ins_bytes']}`)")
+            lines.append(f"- Xref AOB: `{x['aob_wildcard']}`")
+            if "func_rva" in x:
+                lines.append(f"- Function RVA: `{x['func_rva']}`")
+                lines.append(f"- Prologue AOB: `{x['func_aob']}`")
+        if info["data_xrefs"]:
+            dx = info["data_xrefs"][0]
+            lines.append(f"- Data VA Table Ref: `{dx['section']}` @ `{dx['ref_rva']}` -> `{dx['target_rva']}`")
         lines.append("")
 
     md_path = out_dir / "RE_BINARY_MAP.md"
@@ -396,16 +500,27 @@ def build_report(exe_path: Path, out_dir: Path) -> dict:
     return report
 
 
+def resolve_default_exe() -> Path:
+    for cand in DEFAULT_GAME_EXES:
+        if cand.exists():
+            return cand
+    return DEFAULT_GAME_EXES[0]
+
+
 def main() -> int:
-    exe = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_GAME_EXE
+    exe = Path(sys.argv[1]) if len(sys.argv) > 1 else resolve_default_exe()
     out_dir = Path(sys.argv[2]) if len(sys.argv) > 2 else Path(__file__).resolve().parents[2] / "docs"
     if not exe.exists():
         print(f"ERROR: EXE not found: {exe}", file=sys.stderr)
         return 1
     report = build_report(exe, out_dir)
     total_xrefs = sum(len(a["xrefs"]) for a in report["anchors"].values())
+    total_data_xrefs = sum(len(a["data_xrefs"]) for a in report["anchors"].values())
     found_anchors = sum(1 for a in report["anchors"].values() if a["string_rvas"])
-    print(f"[RE] Summary: {found_anchors}/{len(ANCHORS)} anchors located, {total_xrefs} .text LEA xrefs resolved.")
+    print(
+        f"[RE] Summary: {found_anchors}/{len(ANCHORS)} anchors located, "
+        f"{total_xrefs} .text LEA xrefs, {total_data_xrefs} data VA refs resolved."
+    )
     return 0
 
 

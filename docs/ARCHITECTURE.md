@@ -1,49 +1,38 @@
-# Arquitetura — `got-coop`
+# Arquitetura — `got-coop` (Marco Final)
 
 ## Visão Geral
 
 ```
-[PC 1 - Host]                                              [PC 2 - Guest]
-got_coop_launcher.exe <--Named Pipe IPC--> got_coop.dll <===> got_coop.dll <--Named Pipe IPC--> got_coop_launcher.exe
-                                               |                      |
-                              +----------------+--------+             |
-                              | PsPcSdk stub + WINHTTP  |             |
-                              | PSN-less Session Bridge |             |
-                              +-------------------------+             |
-                              | HybridTransport:        |  UDP /      |
-                              |  - Winsock2 UDP IP:Port |<===========>|
-                              |  - SteamNetworking012   |  Steam SDR  |
-                              +-------------------------+             |
-                              | SaveRedirect IAT hooks  |             |
-                              | -> got-coop-saves/      |             |
-                              +-------------------------+             |
+[PC 1 - Host]                                                              [PC 2 - Guest]
+got_coop_launcher.exe  <-- Named Pipe IPC + Shared Mem (Seqlock) -->  got_coop.dll
+  └─ Direct2D Transparent Overlay (0% DX12/DLSS-G/FSR3 conflict)           │
+                                                                           ├── CoopCoordinator (SPSC + High-Res Timer)
+                                                                           ├── Story: LZ4 Save Snapshot + Sidecar + Deltas
+                                                                           ├── Coop:  CombatAuthority + EncounterDirector
+                                                                           ├── Hooks: InlineHookManager (MinHook v1.3.4)
+                                                                           ├── PSN:   PsPcSdk stub + WINHTTP bridge
+                                                                           ├── Save:  SaveRedirect -> got-coop-saves/
+                                                                           └── Net v2: AdaptiveSync + RUDP/XOR-FEC + Steam SDR
+                                                                                ↕
+                                                                  UDP (4 lanes + FEC) / SteamNetworkingSockets012
 ```
 
-## Descobertas Binárias (`GhostOfTsushima.exe` v1053.9.1110.1020)
+## Módulos Principais
 
-- Sem Denuvo, EAC, BattlEye ou VMProtect.
-- **Sinalização PSN:** carregada dinamicamente de `PsPcSdk.dll` (`scePsPcInitialize`, `scePsPcIsSupportedPlatform`, `scePsPcInitializeInternal`, `scePsPcTerminate`, `scePsPcSetDeviceDataCollectionSetting`, `scePsPcHookApiCall`) + REST/WebSocket via `WINHTTP.dll` (`CNpwebRequest::SPage`, `psn:sessionManager:*`).
-- **Transporte P2P nativo:** o executável já importa `steam_api64.dll` (incluindo `SteamNetworkingSockets012`, `SteamNetworkingUtils004`, `SteamUser023`, `SteamFriends017`) e `WS2_32.dll`.
-- **Arquivos `.psarc` no PC:** encapsulados no formato **Nixxes `DSAR` v3.1** (DirectStorage Archive).
+- **`src/common/`**: `protocol.h` (`GOTC v2`, 4 lanes QoS), `spsc_ring.h` (lock-free SPSC), `overlay_shm.h` (seqlock `Local\GotCoopOverlayShm_<pid>`), `config.*`, `logger.*`, `ipc.*`.
+- **`src/net/`**: `bit_packer.h` (`smallest-three` quat 32-bit + pos mm), `rudp_reliability.*` (selective ACK, RFC 6298 SRTT/jitter/loss, paced bulk, XOR FEC N=4), `adaptive_sync.*` (NTP clock sync, dynamic 60/30/12 Hz, cubic Hermite + spring error blending), `udp_transport.*`, `steam_transport.*` (4 lanes + `GetConnectionRealTimeStatus`), `hybrid_transport.*`.
+- **`src/story/`**: `save_snapshot_sync.*` (LZ4 + CRC32 + atomic swap + `_backup_pre_join/`), `guest_loadout_sidecar.*` (`guest_loadout_sidecar.json` + `ApplyActFloor`), `story_progress_replicator.*` (`StoryProgressDelta`).
+- **`src/coop/`**: `engine_adapter.h` (`IGameEngineAdapter`), `got_engine_hooks.*` (fail-safe AOB-gated adapter + `F9` live probe), `combat_authority.*` (Favor-the-Player + dedup + aggro + HP scale), `encounter_director.*` (Legends revive, 2v1 duels, Standoffs, synced cutscenes/fast-travel/`F5` warp), `coop_coordinator.*`.
+- **`src/mod/`**: `inline_hook.*` (MinHook wrapper), `iat_hook.*`, `save_redirect.*`, `psn_bridge.*`, `psn_session_store.*`, `cutscene_skip.*`, `legends_probe.*`, `session_manager.*`, `dllmain.cpp`.
+- **`src/launcher/`**: `main.cpp` (GUI Win32 + IPC + quick actions), `injector.*` (`CREATE_SUSPENDED`), `overlay_window.*` (`ID2D1DCRenderTarget` + `UpdateLayeredWindow(ULW_ALPHA)`).
+- **`third_party/`**: `minhook/` (v1.3.4, MIT) e `lz4/` (v1.10.0, BSD-2-Clause) — compilação 100% offline, estática `/MT`.
 
-## Estratégia de Injeção Segura (Sem Loader Lock)
+## Atalhos In-Game
 
-1. `got_coop_launcher.exe` cria o processo `GhostOfTsushima.exe` com `CREATE_SUSPENDED` e define `SteamAppId=2215430` / `SteamGameId=2215430`.
-2. Injeta `got_coop.dll` com `VirtualAllocEx` + `WriteProcessMemory` + `CreateRemoteThread(LoadLibraryW)`.
-3. Em `DllMain(DLL_PROCESS_ATTACH)`, a DLL faz **apenas** um patch leve na IAT de `KERNEL32!GetStartupInfoW` (evitando deadlocks no loader lock do Windows).
-4. Assim que o CRT chama `GetStartupInfoW` (fora do loader lock, antes de `WinMain`), `got_coop.dll` restaura o slot original, instala os hooks de `SaveRedirect` e `PsnBridge`, carrega `got_coop.ini` e inicia a thread de rede/IPC.
-
-## Isolamento de Saves
-
-Todos os caminhos que contêm `\Ghost of Tsushima DIRECTOR'S CUT\` (fora de `\steamapps\common\`) são redirecionados para `\Ghost of Tsushima DIRECTOR'S CUT\got-coop-saves\...`, com proteção contra duplo redirecionamento. O diretório original da Steam permanece intacto.
-
-## Ponte PSN-less Local
-
-- `LoadLibraryW` / `LoadLibraryExW` interceptam `PsPcSdk.dll` e retornam um handle sentinela local.
-- `GetProcAddress` devolve stubs C compatíveis (`scePsPcIsSupportedPlatform -> 1`, `scePsPcInitialize -> 0 / SCE_OK`, etc.).
-- `WINHTTP.dll` intercepta conexões/requests para domínios PlayStation/Sony (`playstation.net`, `sonyentertainmentnetwork.com`, `sessionManager`, `matchmaking`), bloqueia o tráfego de saída e sintetiza respostas HTTP 200 JSON locais enquanto encaminha eventos de sinalização (`PsnSessionSignal`) diretamente para o par via `HybridTransport`.
-
-## Transporte Híbrido (IP + Steam AppID `2215430`)
-
-- **`UdpTransport` (Winsock2 IPv4 não-bloqueante):** handshake `Hello`/`HelloAck`, sincronização de regras `GameplayConfigSync`, relay `PsnSessionSignal` e `Ping`/`Pong` para medir RTT.
-- **`SteamTransport` (Zero-SDK):** resolve dinamicamente exports C flat de `steam_api64.dll` (`SteamAPI_SteamNetworkingSockets_SteamAPI_v012`, `SteamAPI_ISteamNetworkingSockets_CreateListenSocketP2P`, `ConnectP2P`, `AcceptConnection`, `SendMessageToConnection`, `ReceiveMessagesOnConnection`, `RunCallbacks`, etc.) utilizando structs opacos de tamanho exato manipulados exclusivamente pelos helpers da própria DLL da Steam.
+| Tecla | Ação |
+| :--- | :--- |
+| **`F5`** | Warp manual do Guest para o Host |
+| **`F6`** (segurar) | Cutscene fast-forward (sincronizado entre Host e Guest) |
+| **`F7`** (alternar) | Alterna cutscene fast-forward contínuo |
+| **`F8`** | Exibe/oculta HUD de telemetria Adaptive Sync no overlay |
+| **`F9`** | Executa sonda de calibração ao vivo e saúde dos hooks |

@@ -6,6 +6,7 @@
 #include <shellapi.h>
 
 #include "injector.h"
+#include "overlay_window.h"
 #include "../common/config.h"
 #include "../common/ipc.h"
 #include "../common/logger.h"
@@ -60,6 +61,10 @@ enum ControlId : int {
     IDC_BTN_INVITE = 605,
     IDC_BTN_COPY_STEAM = 606,
     IDC_BTN_OPEN_DIR = 607,
+    IDC_BTN_WARP_HOST = 608,
+    IDC_BTN_SYNC_STORY = 609,
+    IDC_BTN_PROBE_HOOKS = 610,
+    IDC_CHK_OVERLAY = 511,
 
     IDC_STATUS_LABEL = 701,
     IDC_LOG_BOX = 702,
@@ -91,10 +96,12 @@ HWND g_edit_hp_scale = nullptr;
 HWND g_chk_skip_intro = nullptr;
 HWND g_chk_cutscene_ff = nullptr;
 HWND g_edit_ff_scale = nullptr;
+HWND g_chk_overlay = nullptr;
 
 HWND g_btn_copy_steam = nullptr;
 HWND g_lbl_status = nullptr;
 HWND g_edit_log = nullptr;
+gotcoop::OverlayWindow g_overlay_win;
 
 HFONT g_ui_font = nullptr;
 HFONT g_mono_font = nullptr;
@@ -232,6 +239,9 @@ void SyncUiFromConfig() {
     SendMessageW(g_chk_psn, BM_SETCHECK, g_cfg.psn_local_bridge ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(g_chk_skip_intro, BM_SETCHECK, g_cfg.skip_intro ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(g_chk_cutscene_ff, BM_SETCHECK, g_cfg.cutscene_fast_forward ? BST_CHECKED : BST_UNCHECKED, 0);
+    if (g_chk_overlay) {
+        SendMessageW(g_chk_overlay, BM_SETCHECK, g_cfg.overlay_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+    }
 
     wchar_t hp_buf[32];
     std::swprintf(hp_buf, 32, L"%.2f", g_cfg.enemy_hp_scale);
@@ -275,6 +285,10 @@ void SyncConfigFromUi() {
     g_cfg.psn_local_bridge = (SendMessageW(g_chk_psn, BM_GETCHECK, 0, 0) == BST_CHECKED);
     g_cfg.skip_intro = (SendMessageW(g_chk_skip_intro, BM_GETCHECK, 0, 0) == BST_CHECKED);
     g_cfg.cutscene_fast_forward = (SendMessageW(g_chk_cutscene_ff, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    if (g_chk_overlay) {
+        g_cfg.overlay_enabled = (SendMessageW(g_chk_overlay, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    }
+    g_overlay_win.SetEnabled(g_cfg.overlay_enabled);
 
     double hp = std::wcstod(GetTextW(g_edit_hp_scale).c_str(), nullptr);
     if (hp >= 0.5 && hp <= 5.0) {
@@ -366,6 +380,7 @@ void BuildUi(HWND hwnd) {
     g_chk_cutscene_ff = MakeCtrl(L"BUTTON", L"Cutscene Fast-Forward (Hold F6 / Toggle F7)", BS_AUTOCHECKBOX, 28, ry, 310, 20, IDC_CHK_CUTSCENE_FF, g_ui_font);
     MakeCtrl(L"STATIC", L"Speed (x):", 0, 348, ry + 2, 70, 18, 0, g_ui_font);
     g_edit_ff_scale = MakeCtrl(L"EDIT", L"8.0", ES_AUTOHSCROLL, 420, ry - 1, 52, 22, IDC_CUTSCENE_FF_SCALE, g_ui_font, WS_EX_CLIENTEDGE);
+    g_chk_overlay = MakeCtrl(L"BUTTON", L"Direct2D Overlay (F8 HUD)", BS_AUTOCHECKBOX, 500, ry, 250, 20, IDC_CHK_OVERLAY, g_ui_font);
 
     ry += 26;
     g_chk_no_ff = MakeCtrl(L"BUTTON", L"No Friendly Fire", BS_AUTOCHECKBOX, 28, ry, 134, 20, IDC_CHK_NO_FF, g_ui_font);
@@ -376,7 +391,7 @@ void BuildUi(HWND hwnd) {
     g_edit_hp_scale = MakeCtrl(L"EDIT", L"1.50", ES_AUTOHSCROLL, 698, ry - 1, 72, 22, IDC_HP_SCALE, g_ui_font, WS_EX_CLIENTEDGE);
 
     y += 106;
-    // Action bar
+    // Action bar (row 1)
     MakeCtrl(L"BUTTON", L"Launch Co-op", BS_DEFPUSHBUTTON, 14, y, 124, 30, IDC_BTN_LAUNCH, g_ui_font);
     MakeCtrl(L"BUTTON", L"Save", BS_PUSHBUTTON, 144, y, 66, 30, IDC_BTN_SAVE, g_ui_font);
     MakeCtrl(L"BUTTON", L"Reconnect", BS_PUSHBUTTON, 216, y, 92, 30, IDC_BTN_RECONNECT, g_ui_font);
@@ -385,14 +400,20 @@ void BuildUi(HWND hwnd) {
     g_btn_copy_steam = MakeCtrl(L"BUTTON", L"Copy My SteamID", BS_PUSHBUTTON, 512, y, 146, 30, IDC_BTN_COPY_STEAM, g_ui_font);
     MakeCtrl(L"BUTTON", L"Open dist/", BS_PUSHBUTTON, 664, y, 122, 30, IDC_BTN_OPEN_DIR, g_ui_font);
 
-    y += 38;
+    y += 34;
+    // Story Co-op Quick Actions (row 2)
+    MakeCtrl(L"BUTTON", L"Warp to Host (F5)", BS_PUSHBUTTON, 14, y, 150, 26, IDC_BTN_WARP_HOST, g_ui_font);
+    MakeCtrl(L"BUTTON", L"Sync Story Now", BS_PUSHBUTTON, 172, y, 140, 26, IDC_BTN_SYNC_STORY, g_ui_font);
+    MakeCtrl(L"BUTTON", L"Hook Probe (F9)", BS_PUSHBUTTON, 320, y, 140, 26, IDC_BTN_PROBE_HOOKS, g_ui_font);
+
+    y += 32;
     g_lbl_status = MakeCtrl(L"STATIC", L"Status: Waiting for game launch...", 0, 14, y, 772, 20, IDC_STATUS_LABEL, g_ui_font);
 
     y += 22;
     g_edit_log = MakeCtrl(
         L"EDIT", L"",
         ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL,
-        14, y, 772, 224, IDC_LOG_BOX, g_mono_font, WS_EX_CLIENTEDGE);
+        14, y, 772, 194, IDC_LOG_BOX, g_mono_font, WS_EX_CLIENTEDGE);
 }
 
 void HandleBrowseExe() {
@@ -494,6 +515,11 @@ void HandleLaunch() {
                            L") with got_coop.dll injected before WinMain.";
         AppendLogUi(msg);
         SetWindowTextW(g_lbl_status, (L"Status: Game running (PID=" + std::to_wstring(res.pid) + L") - connecting IPC...").c_str());
+        if (g_cfg.overlay_enabled) {
+            g_overlay_win.SetEnabled(true);
+            g_overlay_win.Start(static_cast<uint32_t>(res.pid));
+            AppendLogUi(L"[overlay] Started out-of-process Direct2D overlay (DLSS-G/FSR3 safe).");
+        }
     } else {
         std::wstring err = L"[launcher][ERROR] " + gotcoop::Utf8ToWide(res.error);
         AppendLogUi(err);
@@ -536,7 +562,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
         case WM_CREATE:
             BuildUi(hwnd);
             SyncUiFromConfig();
-            AppendLogUi(L"=== got-coop Launcher v0.3 (PSN-less Bridge + Hybrid Netcode + Cutscene Skip) ===");
+            AppendLogUi(L"=== got-coop Launcher v1.0 (Seamless Story Co-op + Adaptive Sync v2 + Direct2D Overlay) ===");
             AppendLogUi(L"[launcher] IPC Pipe: " + g_pipe_name);
             AppendLogUi(L"[launcher] Config: " + g_ini_path);
             AppendLogUi(L"[launcher] Isolated saves: Documents\\Ghost of Tsushima DIRECTOR'S CUT\\" + g_cfg.save_subdir);
@@ -591,6 +617,24 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                         AppendLogUi(L"[launcher] Game not connected to IPC yet.");
                     }
                     break;
+                case IDC_BTN_WARP_HOST:
+                    if (!g_ipc.SendLine("CMD|warp")) {
+                        AppendLogUi(L"[launcher] Game not connected to IPC yet.");
+                    }
+                    break;
+                case IDC_BTN_SYNC_STORY:
+                    if (!g_ipc.SendLine("CMD|sync_story")) {
+                        AppendLogUi(L"[launcher] Game not connected to IPC yet.");
+                    }
+                    break;
+                case IDC_BTN_PROBE_HOOKS:
+                    if (!g_ipc.SendLine("CMD|probe_hooks")) {
+                        AppendLogUi(L"[launcher] Game not connected to IPC yet.");
+                    }
+                    break;
+                case IDC_CHK_OVERLAY:
+                    SyncConfigFromUi();
+                    break;
                 case IDC_BTN_COPY_STEAM:
                     HandleCopyMySteamId();
                     break;
@@ -601,6 +645,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
             return 0;
 
         case WM_DESTROY:
+            g_overlay_win.Stop();
             g_ipc.Stop();
             if (g_ui_font) DeleteObject(g_ui_font);
             if (g_mono_font) DeleteObject(g_mono_font);
